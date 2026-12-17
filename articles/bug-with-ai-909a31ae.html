@@ -47,6 +47,7 @@
 <a class="toc-level-2" href="#%E5%A6%82%E4%BD%95%E6%A8%A1%E6%8B%9F%E7%BC%BA%E9%A1%B5i-o%E9%98%BB%E5%A1%9E">如何模拟缺页I/O阻塞</a>
 <a class="toc-level-2" href="#%E8%AF%9D%E8%AF%B4-code-cache%E6%B6%A8%E4%BA%86%E5%90%97">话说，Code Cache涨了吗？</a>
 <a class="toc-level-2" href="#%E5%A4%8D%E7%8E%B0%E5%90%8E%E7%9A%84%E6%80%BB%E7%BB%93">复现后的总结</a>
+<a class="toc-level-1" href="#%E6%8C%96%E5%87%BA%E4%BA%86%E9%80%9A%E7%94%A8%E9%97%AE%E9%A2%98">挖出了通用问题</a>
 <a class="toc-level-1" href="#%E5%85%B3%E4%BA%8Eai">关于AI</a></div>
   </aside>
   <article class="article">
@@ -429,7 +430,7 @@ t6 在恢复后的1s内集中泄洪，输出4500条日志，包括业务日志�
 <pre><code class="language-">业务日志:
 11:11:17.459  线程 A  打印目标业务日志
 11:11:21.465  线程 B  业务日志 &lt;=====这边差了约4s
-11:11:21.470  线程 B  业务日志
+11:11:21.470  线程 B  业务日志 &lt;== 这边470和后面466的倒序是个多线程乱序的小彩蛋
 11:11:21.466  线程 A  queue is full &lt;==== 业务日志先打印，queue is full后打印，中间没有3.9s差距
 
 JVM日志:
@@ -455,8 +456,8 @@ JVM日志:
 #9   start_thread
 #10  thread_start</code></pre>
 <p>从 <code>#5</code> 往上看，VM Thread 在 <code>SafepointSynchronize::begin()</code> 里调用了 <code>Monitor::wait()</code>。此时 <code>_waiting_to_block = 1</code>，只差一个线程回调。</p>
-<p>这个线程就是调用 <code>log.info()</code> 的 <code>bank-notify-1</code>。先看安全点同步完成后打印的 Java 栈。</p>
-<pre><code class="language-">&quot;bank-notify-1&quot; nid=0xcedc
+<p>这个线程就是调用 <code>log.info()</code> 的 <code>xxx-notify-1</code>。先看安全点同步完成后打印的 Java 栈。</p>
+<pre><code class="language-">&quot;xxx-notify-1&quot; nid=0xcedc
   java.lang.Thread.State: RUNNABLE
   at ArrayBlockingQueue.offer(ArrayBlockingQueue.java:329)
   at AsyncAppender.transfer(AsyncAppender.java:178)
@@ -502,9 +503,11 @@ el0_ia</code></pre>
 <p>所以笔者觉得，<strong>Code Cache增长可能是反优化后重新编译带来的次生现象之一。</strong> 那3.9秒里没有占用采样，恢复后还有其他方法在编译。等这笔增量到了0.06MiB左右，实验也开始收尾了。这笔账没法全算在队列满那次反优化头上。</p>
 <h2 id="%E5%A4%8D%E7%8E%B0%E5%90%8E%E7%9A%84%E6%80%BB%E7%BB%93">复现后的总结</h2>
 <p>虽然这个问题没有采集到线上相关日志，但是通过使用当前工程的相关组件构建的模拟日志打印进行相关复现，实验结果满足了当时观测到的日志打印的各种细节，有理由让笔者相信基本就是这个问题引起的了。和AI一块合作实在是太快太强了！</p>
+<h1 id="%E6%8C%96%E5%87%BA%E4%BA%86%E9%80%9A%E7%94%A8%E9%97%AE%E9%A2%98">挖出了通用问题</h1>
+<p>笔者继续思考了一下，libjvm.so这样的核心路径不应该是放在SSD上么？怎么看着这种耗时像HDD？然后看了一下，这些机器都是前几年买的，这种就是HDD大磁盘，系统盘都是挂在HDD上的。难怪。。。而且笔者在追查应用其他问题的时候也发现很多都和磁盘IO抖动有关。新的采购的机器上面的应用都走了SSD，这种偶发性的抖动少多了！看来解决方案还是应该将这些核心路径文件放到一个快速的存储上啊！</p>
 <h1 id="%E5%85%B3%E4%BA%8Eai">关于AI</h1>
 <p>笔者当前和AI结队TroubleShooting已经很长时间了，计算数据/阅读源码AI是一流的，至少在体力上应该是远超笔者(不过AI对源码的解释不可全信有时候会忽悠你)。但AI在这种线上微弱信号下生成假设的能力还比较欠缺，他最擅长的是加速假设的展开，快速地去推翻或确认。一句话: AI大幅度加强了搜索信息和验证信息的速度，但最开始的方向还需要笔者去把控，否则就会在错误的道路上越走越远。</p>
-<p>加一句，4个月之后找AI复现，笔者可以新加一段感慨了。AI实在是太强了，连复现都刷的一下搞定了。也不得不让笔者感叹，AI在排除假设以及在正确的假设下进行下钻的能力及其变态！人唯一的作用可能就是提出正确的方向和假设了！</p></div>
+<p>加一句，4个月之后找AI复现，笔者可以新加一段感慨了。AI实在是太强了，连复现都刷的一下搞定了。也不得不让笔者感叹，AI在排除假设以及在正确的假设下进行下钻的能力极其变态！人唯一的作用可能就是提出正确的方向和假设了！</p></div>
     <nav class="prev-next"><a href="/blog/articles/bug-dubbo-cac59f88.html"><small>上一篇</small><span>解Bug之路-dubbo流量上线时的非平滑问题</span></a><a href="/blog/articles/bug-sql-64530c9f.html"><small>下一篇</small><span>解Bug之路-中间件&quot;SQL重复执行&quot;</span></a></nav>
   </article>
   <aside class="article-related">
