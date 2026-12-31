@@ -25,7 +25,7 @@
 - 解Bug之路-记一次JVM堆外内存泄露Bug的查找: 从堆内泄漏线索反推堆外内存，并用物理内存模型做定量校验，是 JVM 排障里很有说服力的一篇。 核心反常点：容器迁移后物理内存持续异常但堆内看不出同等增长，真正泄漏在堆外，需要从堆内对象线索反推并用物理内存模型定量闭环。 URL: /blog/articles/bug-jvm-bug-7e5879da.html
 - 解Bug之路-Nginx 502 Bad Gateway: 用端口耗尽、TIME_WAIT 和 Nginx upstream 配置解释 502 与 CPU 飙高，短而锋利。 核心反常点：后端应用压测无压力，但经过 Nginx 就 502 且 Nginx CPU 接近 100%，真正瓶颈不是业务处理能力，而是单 upstream 地址端口耗尽与 TIME_WAIT。 URL: /blog/articles/bug-nginx-502-bad-gateway-a95af6ef.html
 - 解Bug之路-记一次中间件导致的慢SQL排查过程: 从偶发慢 SQL 的微小规律追到中间件 reactor 线程被卡住，体现日志对齐和系统边界意识。 核心反常点：慢 SQL 是主键查询/更新且只偶发几条，数据库本身并不慢，真正卡点在分库分表中间件 reactor 线程被字符串处理拖住。 URL: /blog/articles/bug-sql-f1e2ba02.html
-- 解Bug之路-中间件"SQL重复执行": 分库分表中间件稳定多年后暴露的 corner case，适合展示工程系统里隐藏状态与日志开关的风险。 核心反常点：同一条 SQL 看起来被中间件重复执行，数据库日志和中间件日志互相打架，根因藏在多节点返回、引用计数和一个为排查打开的日志/缓存开关里。 URL: /blog/articles/bug-sql-64530c9f.html
+- 解Bug之路-中间件"SQL重复执行": 多语句 UPDATE 的 OK 包串位才是偶发返回 0 的原因；SELECT 的同 sqlID 只是路由缓存造成的日志假象，两个“重复执行”要分开看。 核心反常点：UPDATE 看似重复执行且偶发返回 0，实际是中间件未透传多语句 SQL 的后续结果标志，前一条的 OK 包串到下一条请求；JDBC 清缓冲让问题只在特定时序暴露。SELECT 同 sqlID 则是路由缓存复用标识的日志假象。 URL: /blog/articles/bug-sql-64530c9f.html
 
 ### 观测与指标
 这一组讨论监控指标的边界：指标不是事实本身，它会失明、失真，也会在精度和采样层面误导判断。
@@ -89,7 +89,7 @@
 - 解Bug之路-TCP使用不当引起的Bug: 核心反常点：应用以为每次 read 都能拿到完整业务包，线上却随机出现解析错乱，本质是把 TCP 流误当消息边界，粘包/拆包后触发协议解析异常。 URL: /blog/articles/bug-tcp-bug-d2a0b4b0.html
 - 解Bug之路-记一次线上请求偶尔变慢的排查: 核心反常点：数百万请求里只有少量超过 1s，GC、网络和业务日志都不像根因，最后靠日志规律发现慢请求和宿主机上的 Redis 活动存在隐蔽关联。 URL: /blog/articles/bug-6995f45c.html
 - 解Bug之路-Nginx 502 Bad Gateway: 核心反常点：后端应用压测无压力，但经过 Nginx 就 502 且 Nginx CPU 接近 100%，真正瓶颈不是业务处理能力，而是单 upstream 地址端口耗尽与 TIME_WAIT。 URL: /blog/articles/bug-nginx-502-bad-gateway-a95af6ef.html
-- 解Bug之路-中间件"SQL重复执行": 核心反常点：同一条 SQL 看起来被中间件重复执行，数据库日志和中间件日志互相打架，根因藏在多节点返回、引用计数和一个为排查打开的日志/缓存开关里。 URL: /blog/articles/bug-sql-64530c9f.html
+- 解Bug之路-中间件"SQL重复执行": 核心反常点：UPDATE 看似重复执行且偶发返回 0，实际是中间件未透传多语句 SQL 的后续结果标志，前一条的 OK 包串到下一条请求；JDBC 清缓冲让问题只在特定时序暴露。SELECT 同 sqlID 则是路由缓存复用标识的日志假象。 URL: /blog/articles/bug-sql-64530c9f.html
 - 解Bug之路-记一次调用外网服务概率性失败问题的排查: 核心反常点：调用外网服务只是概率性失败，应用逻辑和服务端都不像有问题，真正异常藏在基础网络环境、路由/出口与联调链路的差异里。 URL: /blog/articles/bug-c0b96e67.html
 - 解Bug之路-记一次存储故障的排查过程: 核心反常点：业务请求偶发超时却很难联想到硬件，应用层现象稀奇古怪，最终指向存储硬件故障在分库分表链路中的间歇性放大。 URL: /blog/articles/bug-9db7e3e3.html
 - 解Bug之路-dubbo应用无法重连zookeeper: 核心反常点：网络恢复后 Dubbo 应用没有自动重连 Zookeeper，只能靠重启恢复，根因不是注册中心单点异常，而是低版本 ZK 客户端、session 过期和 DNS 缓存共同触发。 URL: /blog/articles/bug-dubbo-zookeeper-29ed9784.html

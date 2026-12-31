@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="核心反常点：同一条 SQL 看起来被中间件重复执行，数据库日志和中间件日志互相打架，根因藏在多节点返回、引用计数和一个为排查打开的日志/缓存开关里。">
+  <meta name="description" content="核心反常点：UPDATE 看似重复执行且偶发返回 0，实际是中间件未透传多语句 SQL 的后续结果标志，前一条的 OK 包串到下一条请求；JDBC 清缓冲让问题只在特定时序暴露。SELECT 同 sqlID 则是路由缓存复用标识的日志假象。">
   <title>解Bug之路-中间件&quot;SQL重复执行&quot; - 苍天环绕的小世界</title>
   <link rel="stylesheet" href="/blog/assets/site.css?v=20261007-contact-page">
 </head>
@@ -37,7 +37,7 @@
     <header class="article-title">
       <div class="meta"><span>解Bug之路</span><time>2020.06.28</time><span>5 min read</span></div>
       <h1>解Bug之路-中间件&quot;SQL重复执行&quot;</h1>
-      <p>核心反常点：同一条 SQL 看起来被中间件重复执行，数据库日志和中间件日志互相打架，根因藏在多节点返回、引用计数和一个为排查打开的日志/缓存开关里。</p>
+      <p>核心反常点：UPDATE 看似重复执行且偶发返回 0，实际是中间件未透传多语句 SQL 的后续结果标志，前一条的 OK 包串到下一条请求；JDBC 清缓冲让问题只在特定时序暴露。SELECT 同 sqlID 则是路由缓存复用标识的日志假象。</p>
     </header>
     <div class="prose"><h1 id="%E8%A7%A3bug%E4%B9%8B%E8%B7%AF-%E4%B8%AD%E9%97%B4%E4%BB%B6-sql%E9%87%8D%E5%A4%8D%E6%89%A7%E8%A1%8C">解Bug之路-中间件&quot;SQL重复执行&quot;</h1>
 <h2 id="%E5%89%8D%E8%A8%80">前言</h2>

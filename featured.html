@@ -125,8 +125,8 @@
   <span class="guide-copy">
     <span class="guide-meta">解Bug之路 · 5 min read</span>
     <strong>解Bug之路-中间件&quot;SQL重复执行&quot;</strong>
-    <span class="guide-note">分库分表中间件稳定多年后暴露的 corner case，适合展示工程系统里隐藏状态与日志开关的风险。</span>
-    <span class="guide-anomaly">核心反常点：同一条 SQL 看起来被中间件重复执行，数据库日志和中间件日志互相打架，根因藏在多节点返回、引用计数和一个为排查打开的日志/缓存开关里。</span>
+    <span class="guide-note">多语句 UPDATE 的 OK 包串位才是偶发返回 0 的原因；SELECT 的同 sqlID 只是路由缓存造成的日志假象，两个“重复执行”要分开看。</span>
+    <span class="guide-anomaly">核心反常点：UPDATE 看似重复执行且偶发返回 0，实际是中间件未透传多语句 SQL 的后续结果标志，前一条的 OK 包串到下一条请求；JDBC 清缓冲让问题只在特定时序暴露。SELECT 同 sqlID 则是路由缓存复用标识的日志假象。</span>
   </span>
 </a>
 </div>
