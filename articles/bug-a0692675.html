@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="核心反常点：异常字段引发的 CPU 飙升过去后，机器仍持续满核；三年后的线下实验显示，独立的 Sandbox 锁可能在 GC 卡表缓存行重新竞争，并与 CPU 配额、积压和重试形成难以自愈的正反馈。">
+  <title>解Bug之路-当蝴蝶扇动翅膀，记一次跨越三年的故障追踪 - 苍天环绕的小世界</title>
+  <link rel="stylesheet" href="/blog/assets/site.css?v=20261007-contact-page">
+</head>
+<body>
+
+<header class="site-header">
+  <a class="brand" href="/blog/">苍天环绕的小世界</a>
+  <nav><a href="/blog/">首页</a><a class="nav-featured" href="/blog/featured.html">精品阅读</a><a href="/blog/#articles">文章</a><a href="/blog/contact.html">联系我</a></nav>
+</header>
+<main class="article-layout">
+  <aside class="article-aside">
+    <a class="back-link" href="/blog/">返回首页</a>
+    <div class="toc"><h2>目录</h2><a class="toc-level-1" href="#%E5%89%8D%E8%A8%80">前言</a>
+<a class="toc-level-2" href="#%E5%86%99%E5%8D%9A%E5%AE%A2%E7%9A%84%E6%84%8F%E5%A4%96%E4%B9%8B%E5%96%9C">写博客的意外之喜</a>
+<a class="toc-level-2" href="#%E5%85%B3%E4%BA%8E%E5%8D%9A%E5%AE%A2%E8%87%AA%E5%B7%B1%E6%89%A7%E7%AC%94">关于博客自己执笔</a>
+<a class="toc-level-1" href="#%E4%B8%89%E5%B9%B4%E5%89%8D%E7%9A%84%E6%95%85%E9%9A%9C-%E6%89%8B%E5%B7%A5%E6%97%B6%E4%BB%A3">三年前的故障 - 手工时代</a>
+<a class="toc-level-2" href="#%E9%97%AE%E9%A2%98%E7%8E%B0%E5%9C%BA">问题现场</a>
+<a class="toc-level-2" href="#%E5%BC%80%E5%A7%8B%E6%8E%92%E6%9F%A5">开始排查</a>
+<a class="toc-level-3" href="#%E8%B4%9F%E8%BD%BD%E9%97%AE%E9%A2%98">负载问题？</a>
+<a class="toc-level-3" href="#%E5%8F%98%E6%9B%B4%E5%AF%BC%E8%87%B4%E7%9A%84%E9%97%AE%E9%A2%98">变更导致的问题？</a>
+<a class="toc-level-3" href="#%E4%BB%A5%E5%89%8D%E6%98%AF%E4%B8%8D%E6%98%AF%E6%9C%89%E8%BF%87%E7%B1%BB%E4%BC%BC%E7%9A%84%E9%97%AE%E9%A2%98">以前是不是有过类似的问题？</a>
+<a class="toc-level-2" href="#%E7%BA%BF%E4%B8%8A%E6%8E%92%E9%9A%9C%E5%9B%B0%E9%9A%BE%E6%89%80%E5%9C%A8">线上排障困难所在</a>
+<a class="toc-level-2" href="#%E6%9F%A5%E7%9C%8B-stack-snapshot">查看 Stack Snapshot</a>
+<a class="toc-level-3" href="#beanutils-%E7%9A%84-fillinstacktrace-%E6%93%8D%E4%BD%9C">BeanUtils 的 fillInStackTrace 操作</a>
+<a class="toc-level-3" href="#sandbox-%E7%9A%84-selfcallbarrier">Sandbox 的 SelfCallBarrier</a>
+<a class="toc-level-3" href="#%E7%BA%BF%E4%B8%8A%E7%9A%84-xx-agent-sandbox">线上的 XX Agent Sandbox</a>
+<a class="toc-level-3" href="#stack-snapshot-%E6%97%B6%E9%97%B4%E4%B8%8A%E7%9A%84%E5%88%86%E5%B8%83">Stack Snapshot 时间上的分布</a>
+<a class="toc-level-3" href="#%E6%8F%90%E5%87%BA%E7%8C%9C%E6%83%B3-%E5%BC%82%E5%B8%B8%E6%B5%81%E9%87%8F%E5%AF%BC%E8%87%B4%E5%91%BD%E4%B8%AD-beanutils-%E7%9A%84-fillinstacktrace">提出猜想，异常流量导致命中 BeanUtils 的 fillInStackTrace</a>
+<a class="toc-level-3" href="#%E4%B8%A4%E5%80%8D%E5%AE%B9%E9%87%8F%E5%8E%8B%E6%B5%8B%E4%B8%8D%E5%8C%85%E5%90%AB%E5%BC%82%E5%B8%B8%E5%AD%97%E6%AE%B5">两倍容量压测不包含异常字段</a>
+<a class="toc-level-3" href="#%E6%8F%90%E5%87%BA%E7%8C%9C%E6%83%B3-sandbox-%E7%9A%84%E5%BC%95%E5%85%A5%E6%98%AF%E5%AF%BC%E7%81%AB%E7%B4%A2">提出猜想 Sandbox 的引入是导火索</a>
+<a class="toc-level-3" href="#sandbox-%E7%A9%B6%E7%AB%9F%E6%98%AF%E5%A6%82%E4%BD%95%E7%82%B9%E7%81%AB%E7%9A%84">Sandbox 究竟是如何点火的</a>
+<a class="toc-level-2" href="#%E6%80%9D%E8%B7%AF%E5%AE%8C%E6%95%B4%E4%B8%B2%E8%81%94-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E4%BA%86%E4%B8%80%E4%B8%8B%E7%BF%85%E8%86%80">思路完整串联，当蝴蝶扇动了一下翅膀</a>
+<a class="toc-level-2" href="#%E5%AF%BC%E8%87%B4%E4%BA%86%E9%A3%8E%E6%9A%B4">导致了风暴</a>
+<a class="toc-level-2" href="#%E7%BA%BF%E4%B8%8B%E5%A4%8D%E7%8E%B0">线下复现</a>
+<a class="toc-level-2" href="#%E4%BF%AE%E5%A4%8D%E5%90%8E%E7%BA%BF%E4%B8%8A%E5%B9%B3%E7%A8%B3">修复后线上平稳</a>
+<a class="toc-level-2" href="#%E9%81%97%E6%86%BE-%E4%B8%89%E5%B9%B4%E5%89%8D%E7%9A%84%E6%8E%92%E6%9F%A5%E5%88%B0%E6%AD%A4%E4%B8%BA%E6%AD%A2">遗憾 - 三年前的排查到此为止</a>
+<a class="toc-level-1" href="#%E4%B8%89%E5%B9%B4%E5%90%8E%E7%9A%84%E6%80%A7%E8%83%BD%E8%AF%95%E9%AA%8C%E5%A4%8D%E7%8E%B0-ai-%E6%97%B6%E4%BB%A3">三年后的性能试验复现 - AI 时代</a>
+<a class="toc-level-2" href="#%E7%AC%AC%E4%BA%8C%E5%8F%AA%E8%9D%B4%E8%9D%B6%E6%8C%AF%E7%BF%85">第二只蝴蝶振翅</a>
+<a class="toc-level-2" href="#%E5%80%9F%E5%8A%A9-ai-%E6%8E%92%E6%9F%A5%E9%97%AE%E9%A2%98%E5%92%8C%E4%BB%A5%E5%89%8D%E7%9A%84%E4%B8%8D%E5%90%8C%E4%B9%8B%E5%A4%84">借助 AI 排查问题和以前的不同之处</a>
+<a class="toc-level-3" href="#%E5%BC%80%E5%A7%8B%E7%9D%80%E6%89%8B%E8%AE%A9-ai-%E5%A4%8D%E7%8E%B0">开始着手让 AI 复现</a>
+<a class="toc-level-2" href="#ai-%E5%BC%80%E5%A7%8B-show-%E8%B5%B7%E6%9D%A5%E4%BA%86">AI 开始 Show 起来了</a>
+<a class="toc-level-3" href="#%E7%AC%94%E8%80%85%E6%8F%90%E5%87%BA%E4%BA%86%E5%BD%93%E6%97%B6%E7%9A%84%E9%97%AE%E9%A2%98-%E4%B8%BA%E4%BB%80%E4%B9%88-cpu-%E4%BC%9A%E5%B1%85%E9%AB%98%E4%B8%8D%E4%B8%8B">笔者提出了当时的问题，为什么 CPU 会居高不下</a>
+<a class="toc-level-3" href="#%E7%9B%AE%E6%A0%87-3-4-%E4%B8%87-qps-12-%E4%B8%AA%E7%BA%BF%E7%A8%8B%E5%85%A8%E6%8C%A4%E5%9C%A8%E5%90%8C%E4%B8%80%E4%B8%AA%E6%A1%B6%E9%87%8C">目标 3.4 万 QPS，12 个线程全挤在同一个桶里？</a>
+<a class="toc-level-3" href="#%E7%9C%8B%E6%9D%A5%E8%BF%98%E6%98%AF%E5%BE%97%E8%BF%9B%E4%B8%80%E6%AD%A5%E5%AF%B9%E9%BD%90-%E5%AE%B9%E5%99%A8%E4%BC%9A%E5%87%BA%E7%8E%B0-cpu-throttle">看来还是得进一步对齐，容器会出现 CPU Throttle</a>
+<a class="toc-level-3" href="#%E5%BC%82%E5%B8%B8%E6%B5%81%E9%87%8F%E5%8F%AF%E8%83%BD%E6%98%AF%E4%B8%80%E6%B3%A2%E5%B0%96%E5%88%BA-%E4%BD%86%E5%90%8E%E7%BB%AD%E5%8F%AF%E8%83%BD%E8%BF%98%E6%9C%89%E5%B0%91%E9%87%8F%E7%95%99%E5%AD%98">异常流量可能是一波尖刺，但后续可能还有少量留存</a>
+<a class="toc-level-3" href="#%E7%9C%8B%E6%9D%A5%E5%92%8C-sandbox-%E5%85%B3%E7%B3%BB%E4%B8%8D%E5%A4%A7">看来和 Sandbox 关系不大？</a>
+<a class="toc-level-3" href="#%E7%A8%8D%E7%AD%89-%E7%BA%BF%E4%B8%8B%E5%A4%8D%E7%8E%B0%E6%98%AF%E6%80%8E%E4%B9%88%E9%87%87%E7%94%A8-sandbox-%E7%9A%84">稍等，线下复现是怎么采用 Sandbox 的？</a>
+<a class="toc-level-3" href="#%E5%A5%BD%E5%90%A7-%E8%B0%83%E6%95%B4-sandbox-%E6%8F%92%E6%A1%A9%E5%88%B0-httpinput-read-%E7%BB%A7%E7%BB%AD%E6%A8%A1%E6%8B%9F">好吧，调整 Sandbox 插桩到 HttpInput.read 继续模拟</a>
+<a class="toc-level-3" href="#4-300-qps-%E7%BA%A6%E4%B8%BA%E5%BD%93%E5%B9%B4%E5%8D%95%E6%9C%BA%E5%B3%B0%E5%80%BC-580-qps-%E7%9A%84-7-4-%E5%80%8D-%E8%BF%98%E6%98%AF%E6%B2%A1%E5%AF%B9%E9%BD%90">4,300 QPS，约为当年单机峰值 580 QPS 的 7.4 倍，还是没对齐</a>
+<a class="toc-level-3" href="#%E5%97%AF-%E6%B3%84%E6%B4%AA%E7%8E%B0%E8%B1%A1%E7%A1%AE%E5%AE%9E%E5%80%BC%E5%BE%97%E8%80%83%E8%99%91-%E4%BD%86%E7%AC%94%E8%80%85%E5%85%88%E5%BE%97%E5%AE%A1%E8%AE%A1-cpu-%E6%98%AF%E5%A6%82%E4%BD%95%E6%A8%A1%E6%8B%9F%E7%9A%84">嗯，泄洪现象确实值得考虑，但笔者先得审计 CPU 是如何模拟的</a>
+<a class="toc-level-2" href="#%E5%BE%AE%E8%A7%82-cpu-%E5%B9%B6%E5%8F%91%E5%86%B2%E9%AB%98%E5%90%8E%E7%9A%84%E6%A8%A1%E6%8B%9F">微观 CPU 并发冲高后的模拟</a>
+<a class="toc-level-3" href="#4-%E6%A1%B6%E5%8E%8B%E5%8A%9B%E6%B5%8B%E8%AF%95-%E6%88%91%E5%8E%BB-512-%E4%B8%AA%E6%A1%B6%E7%BB%99%E6%88%91%E5%8E%8B%E7%BC%A9%E5%88%B0-4-%E4%B8%AA-%E8%BF%99%E8%83%BD%E8%AF%B4%E6%98%8E%E5%95%A5">4 桶压力测试？我去，512 个桶给我压缩到 4 个，这能说明啥？</a>
+<a class="toc-level-3" href="#%E6%B5%8B%E8%AF%95%E4%B8%8D%E5%90%8C%E6%A1%B6%E6%95%B0%E4%B8%8B%E7%9A%84%E6%95%B4%E4%BD%93-cpu-%E5%88%86%E5%B8%83">测试不同桶数下的整体 CPU 分布</a>
+<a class="toc-level-2" href="#%E5%95%8A%E5%93%88-%E7%AA%81%E7%84%B6%E6%83%B3%E8%B5%B7%E6%9D%A5-cpu-throttle-%E6%88%91%E4%B9%8B%E5%89%8D%E5%B0%B1%E8%AF%A6%E7%BB%86%E7%A0%94%E7%A9%B6%E8%BF%87">啊哈，突然想起来 CPU Throttle，我之前就详细研究过！</a>
+<a class="toc-level-2" href="#%E4%BA%9A%E7%A8%B3%E6%80%81-%E7%AC%94%E8%80%85%E5%88%9A%E5%88%9A%E5%86%99%E8%BF%87%E5%8D%9A%E5%AE%A2%E6%8F%8F%E8%BF%B0%E4%BA%86%E4%BA%9A%E7%A8%B3%E6%80%81">亚稳态！笔者刚刚写过博客描述了亚稳态！</a>
+<a class="toc-level-3" href="#%E5%B8%A6%E5%85%A5%E4%B9%8B%E5%89%8D%E6%89%80%E6%9C%89%E7%9A%84%E5%AF%B9%E9%BD%90%E6%9D%A1%E4%BB%B6-%E5%BC%80%E6%95%B4">带入之前所有的对齐条件，开整</a>
+<a class="toc-level-2" href="#%E8%BF%99%E5%B0%B1%E7%BB%93%E6%9D%9F%E4%BA%86%E5%90%97-%E8%BF%98%E6%B2%A1%E6%9C%89-%E7%AC%94%E8%80%85%E5%91%A8%E6%9C%AB%E6%95%A3%E6%AD%A5%E5%8F%88%E6%9C%89%E4%BA%86%E6%96%B0%E6%83%B3%E6%B3%95">这就结束了吗？还没有，笔者周末散步又有了新想法</a>
+<a class="toc-level-2" href="#%E5%A4%A9%E7%84%B6%E8%83%8C%E5%8E%8B%E5%92%8C%E5%A4%A9%E7%84%B6%E9%A2%A0%E7%B0%B8%E9%9D%9E%E5%B8%B8%E6%98%8E%E6%98%BE">天然背压和天然颠簸非常明显</a>
+<a class="toc-level-3" href="#1-%E5%8F%AF%E8%B0%83%E5%BA%A6%E6%A0%B8%E6%95%B0%E8%B6%8A%E5%A4%9A-%E6%81%A2%E5%A4%8D%E8%83%BD%E5%8A%9B%E5%8F%8D%E8%80%8C%E4%B8%8B%E9%99%8D">1. 可调度核数越多，恢复能力反而下降</a>
+<a class="toc-level-3" href="#2-io-%E5%9E%8B%E4%BB%BB%E5%8A%A1%E7%A1%AE%E5%AE%9E%E5%8F%97%E5%88%B0%E4%BA%86%E4%B8%A5%E9%87%8D%E5%BD%B1%E5%93%8D">2. IO 型任务确实受到了严重影响</a>
+<a class="toc-level-3" href="#3-%E5%8D%B3%E4%BD%BF%E6%98%AF%E4%B8%80%E6%AC%A1%E6%8A%A2%E9%94%81%E5%A4%B1%E8%B4%A5%E9%83%BD%E6%B2%A1%E6%9C%89%E5%8F%91%E7%94%9F%E7%9A%84%E8%AF%B7%E6%B1%82-decode-%E5%8D%95%E7%AC%94-cpu-%E8%80%97%E6%97%B6%E4%B8%AD%E4%BD%8D%E6%95%B0%E4%B9%9F%E5%8F%91%E7%94%9F%E4%BA%86%E5%B7%A8%E5%A4%A7%E5%8F%98%E5%8C%96">3. 即使是一次抢锁失败都没有发生的请求，Decode 单笔 CPU 耗时中位数也发生了巨大变化</a>
+<a class="toc-level-3" href="#%E7%A5%9E%E9%A9%AC-%E4%B8%80%E6%AC%A1%E6%8A%A2%E9%94%81%E9%83%BD%E6%B2%A1%E5%A4%B1%E8%B4%A5-cpu-%E8%80%97%E6%97%B6%E4%B9%9F%E8%83%BD%E9%A3%99%E9%AB%98-9-%E5%80%8D-%E9%9A%BE%E9%81%93%E8%AF%B4%E8%BF%98%E6%9C%89%E5%B9%95%E5%90%8E%E5%A4%A7-boss-spinlock-%E5%8F%AA%E6%98%AF%E7%83%9F%E9%9B%BE%E5%BC%B9">神马？一次抢锁都没失败，CPU 耗时也能飙高 9 倍，难道说还有幕后大 Boss，SpinLock 只是烟雾弹？？？？？</a>
+<a class="toc-level-3" href="#ai-%E5%B8%A6%E6%88%91%E9%A3%9E">AI 带我飞</a>
+<a class="toc-level-2" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BC%9A%E6%9C%89%E8%BF%99%E4%B8%AA%E5%8D%A1%E8%A1%A8">为什么会有这个卡表</a>
+<a class="toc-level-3" href="#%E5%8F%AA%E6%94%B9%E4%B8%80%E4%B8%AA-jvm-%E5%8F%82%E6%95%B0-%E4%B8%A4%E8%BD%AE%E5%AE%9E%E9%AA%8C%E9%83%BD%E6%81%A2%E5%A4%8D%E4%BA%86">只改一个 JVM 参数，两轮实验都恢复了</a>
+<a class="toc-level-3" href="#%E5%8E%BB%E6%8E%89-spinlock-%E7%AD%89%E6%89%80%E6%9C%89%E5%9B%A0%E7%B4%A0-%E5%8D%95%E7%8B%AC%E7%9C%8B%E5%8D%A1%E8%A1%A8%E7%9A%84%E5%BD%B1%E5%93%8D">去掉 SpinLock 等所有因素，单独看卡表的影响</a>
+<a class="toc-level-3" href="#%E6%B5%81%E9%87%8F%E8%BF%98%E6%B2%A1%E5%88%B0%E5%B3%B0%E5%80%BC-cpu-%E6%80%8E%E4%B9%88%E4%B8%80%E4%B8%8B%E5%AD%90%E5%B0%B1%E4%BB%8E-40-%E9%A3%99%E5%88%B0%E4%BA%86-100">流量还没到峰值，CPU 怎么一下子就从 40% 飙到了 100%？</a>
+<a class="toc-level-3" href="#%E7%AC%94%E8%80%85%E5%8F%88%E8%A6%81%E7%81%B5%E9%AD%82%E7%96%91%E9%97%AE%E4%BA%86">笔者又要灵魂疑问了！</a>
+<a class="toc-level-3" href="#%E9%82%A3%E6%88%91%E4%BB%AC%E7%9A%84-1-200-%E4%B8%AA%E7%BA%BF%E7%A8%8B%E5%AE%9E%E9%99%85%E5%88%86%E5%B8%83%E5%91%A2">那我们的 1,200 个线程实际分布呢？</a>
+<a class="toc-level-3" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E6%B3%84%E6%B4%AA%E4%B9%8B%E5%90%8E%E6%89%8D%E5%87%BA%E7%8E%B0">为什么泄洪之后才出现？</a>
+<a class="toc-level-3" href="#%E7%AC%94%E8%80%85%E7%8C%9C%E5%88%B0%E4%BA%86%E5%BC%80%E5%A4%B4-%E6%94%B6%E6%95%9B%E4%BA%86%E8%8C%83%E5%9B%B4-ai-%E7%BB%99%E4%B8%8B%E9%92%BB%E5%88%B0%E4%BA%86%E7%BB%93%E5%B0%BE">笔者猜到了开头，收敛了范围，AI 给下钻到了结尾</a>
+<a class="toc-level-2" href="#%E8%A1%8C%E5%90%A7-%E6%88%91%E4%BB%AC%E5%86%8D%E5%81%9A%E4%B8%80%E6%AC%A1%E5%AE%9E%E9%AA%8C-%E7%9C%8B%E7%9C%8B%E7%A7%AF%E5%8E%8B%E5%A4%9A%E5%B0%91%E7%AC%94%E5%90%8E-8-%E7%A7%92%E5%86%85%E8%BF%98%E6%81%A2%E5%A4%8D%E4%B8%8D%E8%BF%87%E6%9D%A5">行吧，我们再做一次实验，看看积压多少笔后，8 秒内还恢复不过来</a>
+<a class="toc-level-3" href="#%E5%86%8D%E7%9C%8B%E4%B8%80%E4%B8%8B%E6%BB%9E%E5%9B%9E%E6%9B%B2%E7%BA%BF%E5%90%A7-%E8%AE%A9%E7%94%9F%E4%BA%A7-qps-%E9%80%90%E6%B8%90%E4%B8%8A%E5%8D%87%E5%86%8D%E9%80%90%E6%B8%90%E4%B8%8B%E9%99%8D-%E7%9C%8B%E7%9C%8B%E6%B6%88%E8%B4%B9-qps-%E6%80%8E%E4%B9%88%E5%8F%98">再看一下滞回曲线吧，让生产 QPS 逐渐上升再逐渐下降，看看消费 QPS 怎么变</a>
+<a class="toc-level-3" href="#%E5%86%8D%E7%9C%8B%E4%B8%80%E4%B8%8B%E6%81%A2%E5%A4%8D%E5%AF%B9%E7%85%A7%E5%90%A7">再看一下恢复对照吧</a>
+<a class="toc-level-2" href="#%E8%A1%8C-%E6%9C%80%E5%90%8E%E7%AC%94%E8%80%85%E8%BF%98%E4%B8%8D%E6%AD%BB%E5%BF%83-%E7%9B%B4%E6%8E%A5%E5%86%8D%E7%9C%8B%E4%B8%8B-spinlock-%E5%92%8C-false-sharing-%E5%88%B0%E5%BA%95%E8%B0%81%E5%BD%B1%E5%93%8D%E6%9B%B4%E5%A4%A7">行，最后笔者还不死心，直接再看下 SpinLock 和 False Sharing 到底谁影响更大</a>
+<a class="toc-level-1" href="#%E7%AF%87%E5%B9%85%E5%AE%9E%E5%9C%A8%E5%A4%AA%E9%95%BF-%E6%9C%80%E5%90%8E%E6%88%91%E4%BB%AC%E7%9B%B4%E6%8E%A5%E7%BB%99%E5%88%B0%E8%A7%A6%E5%8F%91%E9%93%BE%E6%9D%A1">篇幅实在太长，最后我们直接给到触发链条</a>
+<a class="toc-level-2" href="#%E5%AE%8F%E8%A7%82%E5%B1%82%E9%9D%A2">宏观层面</a>
+<a class="toc-level-2" href="#%E5%BE%AE%E8%A7%82%E5%B1%82%E9%9D%A2">微观层面</a>
+<a class="toc-level-2" href="#%E6%97%B6%E9%97%B4%E5%B1%82%E9%9D%A2">时间层面</a>
+<a class="toc-level-2" href="#%E8%BF%99%E7%AF%87%E6%96%87%E7%AB%A0%E7%9A%84%E7%BB%8F%E9%AA%8C%E6%9C%80%E5%90%8E%E6%B5%93%E7%BC%A9%E6%88%90%E5%87%A0%E5%8F%A5%E8%AF%9D%E5%90%A7">这篇文章的经验最后浓缩成几句话吧</a>
+<a class="toc-level-1" href="#%E6%80%BB%E7%BB%93">总结</a></div>
+  </aside>
+  <article class="article">
+    <header class="article-title">
+      <div class="meta"><span>解Bug之路</span><time>2026.12.31</time><span>43 min read</span></div>
+      <h1>解Bug之路-当蝴蝶扇动翅膀，记一次跨越三年的故障追踪</h1>
+      <p>核心反常点：异常字段引发的 CPU 飙升过去后，机器仍持续满核；三年后的线下实验显示，独立的 Sandbox 锁可能在 GC 卡表缓存行重新竞争，并与 CPU 配额、积压和重试形成难以自愈的正反馈。</p>
+    </header>
+    <div class="prose"><h1 id="%E5%89%8D%E8%A8%80">前言</h1>
+<p>有了 AI 犹如插上了翅膀，沿着过去有疑点的问题重新挖掘下去，能找到非常深刻的发现。笔者最近和 AI（GPT 6.3 Astra，也就是下文提到的 Codex）一块搭建了性能实验室。专门对之前的各种故障做定量的消融试验，其中有些结果和笔者的想法严丝合缝，又有些结果远超笔者的预料。</p>
+<p>在笔者沉淀了十数年的金矿里不停地挖掘，能够不停地挖掘到新的好东西。之前笔者认为，在 AI 时代，《解 Bug 之路》可能不再适合当前时代了，没想到这个性能试验的尝试让笔者打开了新世界的大门，也会将笔者的博客带到之前根本无法独立走到的地方，《解 Bug 之路》还远未到落幕的时候，有了 AI 甚至能够出现更大的精彩。</p>
+<p>AI 能够帮助笔者提效这件事情可能只是微小的增益，更大的价值在于，它能让笔者走到过去未曾抵达的地方，看到更加广阔的风景。</p>
+<h2 id="%E5%86%99%E5%8D%9A%E5%AE%A2%E7%9A%84%E6%84%8F%E5%A4%96%E4%B9%8B%E5%96%9C">写博客的意外之喜</h2>
+<p>笔者喜欢让 AI 读自己的博客，让 AI 审视自己，识别到哪些不足哪些优势。但在笔者使用性能实验室挖掘问题的时候发现，AI 读完我博客后的那个会话竟然能够提出我之前在博客里写过但一时没有想到的关键问题，而换一个空的会话则完全不会有这样的效果。</p>
+<p>这种感觉像什么呢？几个月前甚至几年前写博客的我借助 AI 重新回到了现在帮助我攻克问题一样，实在是一种非常奇妙的感觉。与从前的我对话，感觉非常的感慨。</p>
+<h2 id="%E5%85%B3%E4%BA%8E%E5%8D%9A%E5%AE%A2%E8%87%AA%E5%B7%B1%E6%89%A7%E7%AC%94">关于博客自己执笔</h2>
+<p>事实上，这篇博客完全可以由 AI 整理成稿，然后我做修缮，但我并不想这么做。因为我在和 AI 合力搜索的过程中，虽然大部分时间是我在主导，但越到最后 AI 操作得越快，甚至让我有种跟不上的感觉。</p>
+<p>如果完全由 AI 整理，那么很多在整理过程中发现的额外问题就无法蒸馏到自己的大脑里了，而且执笔的过程中，碳基小模型的顿悟抑或是幻觉说不定会开启更新的篇章，这也是写博客最重要的事情，用自己的笔训练自身。</p>
+<h1 id="%E4%B8%89%E5%B9%B4%E5%89%8D%E7%9A%84%E6%95%85%E9%9A%9C-%E6%89%8B%E5%B7%A5%E6%97%B6%E4%BB%A3">三年前的故障 - 手工时代</h1>
+<h2 id="%E9%97%AE%E9%A2%98%E7%8E%B0%E5%9C%BA">问题现场</h2>
+<p>三年前的手工时代，当碳基小模型还在统治世界的时候，笔者遇到了一个比较严重的问题。午高峰，一台机器的 CPU 从 40% 一下子飙到了 100%。再往后看，其他机器的 CPU 也陆续冲了上来，伴随着大量业务超时，线上业务成功率骤降。直到我们紧急把机器数量翻了一倍，情况才逐渐平复。</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/01-cpu-usage.png" alt="午高峰时机器 A 的 CPU 使用率从约 40% 冲到 100%，随后多台机器也陆续冲高" loading="lazy"></p>
+<p>值得一提的是，常年有一些备用资源还是非常有必要的。回过头来看，任何一只蝴蝶扇动翅膀（小小的变更，而且可能在所有人的视野之外）都有可能产生一场风暴。而产线上这么多蝴蝶，事前根本不知道哪一只蝴蝶扇动翅膀会引起风暴，这些资源就是在风暴形成之前可以困住问题的栅栏。</p>
+<h2 id="%E5%BC%80%E5%A7%8B%E6%8E%92%E6%9F%A5">开始排查</h2>
+<h3 id="%E8%B4%9F%E8%BD%BD%E9%97%AE%E9%A2%98">负载问题？</h3>
+<p>好的，最自然的想到的就是负载问题，流量是不是突然变大了？如果答案是 Yes，那么笔者也不会写这篇文章。</p>
+<p>另外，我们以前拿两倍峰值的流量做过线上容量压测，系统勉强撑了过去。可这次刚出问题的时候，流量连平时的峰值都还没到。</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/02-traffic-peak.png" alt="故障发生时流量低于平时峰值，此前容量压测的流量约为峰值的两倍" loading="lazy"></p>
+<h3 id="%E5%8F%98%E6%9B%B4%E5%AF%BC%E8%87%B4%E7%9A%84%E9%97%AE%E9%A2%98">变更导致的问题？</h3>
+<p>好的，下一步我们就开始看出故障有没有变更。由于我们有严格的高峰期管控，基本不可能有人在高峰期做变更，排查了一下变更平台，没有人在那个时间点做变更，往前拉了几个小时，也没有。</p>
+<h3 id="%E4%BB%A5%E5%89%8D%E6%98%AF%E4%B8%8D%E6%98%AF%E6%9C%89%E8%BF%87%E7%B1%BB%E4%BC%BC%E7%9A%84%E9%97%AE%E9%A2%98">以前是不是有过类似的问题？</h3>
+<p>笔者仔细看了下对应的应用，咦？这不就是之前两倍容量压测的时候出现相关问题的应用么？</p>
+<p>当时到两倍容量的时候出现了 CPU throttle，当时笔者排查了一下出问题的机器都集中分布在 2.2 GHz 这样的老旧机型上（这种机型超频最高到 2.4 GHz），而 2.3 GHz（超频最高到 2.8 GHz）的没有问题。</p>
+<p>但这次故障不一样，第一台出问题的偏偏是 2.3 GHz 的机器！再往前翻，笔者发现这台机器断断续续出现 CPU Throttle 已经有一周多了，高峰期更容易碰到。</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/03-cpu-models.png" alt="此前压测仅旧机型出现 CPU 限流，这次最先出问题的机型在故障前一周多已间歇限流" loading="lazy"></p>
+<p>那很明显的，笔者高度怀疑是一周多之前的某一次变更埋下了隐患，导致系统一直处于不稳定的状态在临界点附近反复横跳，今天刚好迈过了临界点导致了问题。</p>
+<p>但变更茫茫多，到底是什么变更会引起问题呢？得找点证据收缩一下怀疑范围。</p>
+<h2 id="%E7%BA%BF%E4%B8%8A%E6%8E%92%E9%9A%9C%E5%9B%B0%E9%9A%BE%E6%89%80%E5%9C%A8">线上排障困难所在</h2>
+<p>线上有非常多的监控项，但为了性能和成本考虑，在三年前的基础设施情况下显然不可能做 Continuous Profiling（当然现在说不定可以了^_^）。</p>
+<p>在 CPU 100% 的情况下，不敢贸然去做 Profile（Perf 等命令），怕问题更加严重，而且做完 CPU Profile 确定根因后再做相应的取证显然已经晚了。这次我们在紧急止损后也就是扩容之后，线上出问题的机器也已经恢复正常，早没有了做 CPU Profile 的条件。</p>
+<p>这就是很多线上问题非常难以排查的根源所在，故障出现的那一刻你无法做详尽的取证。事后只能通过各种蛛丝马迹去还原故障的现场以及各种表现。而且这些蛛丝马迹往往精度还不够，多个可疑的分钟级监控指标往往无法在故障的那一刻分清谁是因谁是果。</p>
+<h2 id="%E6%9F%A5%E7%9C%8B-stack-snapshot">查看 Stack Snapshot</h2>
+<p>既然，笔者隐隐觉得和变更有关，那么就找些能缩小范围的证据吧。</p>
+<p>首先，我们的应用是会按照分钟的维度上报 JVM 内部的 Stack 的。故障持续了十几分钟，那么观察这几台机器中的 Stack 分布应该能看出一些端倪。一分钟之内的 Stack 上报可能出现偏差，但多台机器十多分钟里面的分布应该能展现出某种通用的线索。</p>
+<p>于是，笔者人肉爬了监控系统中记录的故障期间的 JVM Stack，发现了一些分布（值得吐槽的是，现在 AI 分分钟搞定了，当时笔者可是费了不少劲去整理数据）。可以看到两种典型的 Stack 充斥了这些 Stack Snapshot：</p>
+<h3 id="beanutils-%E7%9A%84-fillinstacktrace-%E6%93%8D%E4%BD%9C">BeanUtils 的 fillInStackTrace 操作</h3>
+<pre><code class="language-text">&quot;jetty-worker-xxx&quot; RUNNABLE
+
+at java.lang.Throwable.fillInStackTrace(Native Method)
+at java.lang.Throwable.fillInStackTrace()
+at java.lang.Throwable.&lt;init&gt;()
+at java.lang.Exception.&lt;init&gt;()
+at java.lang.ReflectiveOperationException.&lt;init&gt;()
+at java.lang.NoSuchMethodException.&lt;init&gt;()
+at java.lang.Class.getMethod()
+at MethodUtils.getMatchingAccessibleMethod()
+at MappedPropertyDescriptor.getMethod()
+at MappedPropertyDescriptor.&lt;init&gt;()
+at PropertyUtilsBean.getPropertyDescriptor()
+at BeanUtilsBean.setProperty()
+at BeanUtilsBean.populate()
+at BeanUtils.populate()
+at BeanUtil.transMap2Bean()
+at RequestAssembler.assemble()</code></pre>
+<p>BeanUtils 很好理解，Java 代码中大量利用了 BeanUtils 做属性 Copy，而且这个工程内的 BeanUtils 还是性能有重大问题的那种！Apache BeanUtils 的性能问题可以说是老生常谈了，之前的各种压测热点 Stack 中经常出现它的身影。</p>
+<h3 id="sandbox-%E7%9A%84-selfcallbarrier">Sandbox 的 SelfCallBarrier</h3>
+<pre><code class="language-text">&quot;jetty-worker-xxx&quot; RUNNABLE
+
+at Spy$SelfCallBarrier.enter()
+at Spy.spyMethodOnEnter()
+at org.eclipse.jetty.server.HttpInput.read()  // Sandbox 插桩点
+at org.eclipse.jetty.server.HttpInput.read()
+at org.eclipse.jetty.util.UrlEncoded.decodeUtf8To()
+at org.eclipse.jetty.util.UrlEncoded.decodeTo()
+at org.eclipse.jetty.server.Request.extractFormParameters()
+at org.eclipse.jetty.server.Request.extractContentParameters()
+at org.eclipse.jetty.server.Request.getParameters()
+at org.eclipse.jetty.server.Request.getParameter()
+at HiddenHttpMethodFilter.doFilterInternal()
+at OncePerRequestFilter.doFilter()
+...</code></pre>
+<p>Sandbox 的自旋锁，这个就很奇怪了！我们的代码里面搜了一圈，并没有这玩意。这到底是哪里来的呢？</p>
+<h3 id="%E7%BA%BF%E4%B8%8A%E7%9A%84-xx-agent-sandbox">线上的 XX Agent Sandbox</h3>
+<p>由于代码搜了一圈找不到，而且 <code>grep</code> 了一下依赖的 jar 包也没有。结合之前笔者的经历，深度怀疑线上的 JVM 额外启动了某种 Agent 导致，而且仔细看看代码，竟然是在 <code>HttpInput.read</code> 的时候做了插桩！每个请求都会过这个 <code>SelfCallBarrier</code> 自旋锁。</p>
+<p>然后笔者直接去线上看了一下 JVM 参数。果然！线上的 JVM 里面是有一个额外的 XX Agent 的，而这个 XX Agent 是基于一个开源的 Sandbox 的。</p>
+<p>于是直接去开源的 Sandbox 上看了一下源代码，里面有个手动实现的自旋锁！</p>
+<pre><code class="language-text">UrlEncoded.decodeUtf8To()
+    └── HttpInput.read()                    // 单字节读取！！！一个1K的包就得命中1000次
+        └── HttpInput.read(byte[], int, int) // Sandbox 插桩点
+            └── Spy.spyMethodOnEnter()
+                └── SelfCallBarrier.enter()
+                    └── while (!lock.tryLock()) {} 《=======这边就是那个自旋锁，这种while true循环一眼看上去就很粗暴</code></pre>
+<h3 id="stack-snapshot-%E6%97%B6%E9%97%B4%E4%B8%8A%E7%9A%84%E5%88%86%E5%B8%83">Stack Snapshot 时间上的分布</h3>
+<p>笔者把这两类 Stack 按分钟排了一下，咦，前后还不太一样！一开始经常看到 BeanUtils 触发的 <code>Throwable.fillInStackTrace</code>，中间夹着一些 <code>Sandbox.SelfCallBarrier</code>。再往后翻，反倒是 <code>SelfCallBarrier</code> 占了上风。</p>
+<p>这就让笔者隐隐有了一种感觉，BeanUtils 触发了故障，而 Sandbox 维持了故障，然后 CPU 100% 导致被摘流。</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/04-stack-snapshots.png" alt="故障早期频繁出现 BeanUtils 异常填栈，后期 Sandbox 的 SelfCallBarrier 成为主要热点" loading="lazy"></p>
+<h3 id="%E6%8F%90%E5%87%BA%E7%8C%9C%E6%83%B3-%E5%BC%82%E5%B8%B8%E6%B5%81%E9%87%8F%E5%AF%BC%E8%87%B4%E5%91%BD%E4%B8%AD-beanutils-%E7%9A%84-fillinstacktrace">提出猜想，异常流量导致命中 BeanUtils 的 fillInStackTrace</h3>
+<p>行吧，既然 BeanUtils 的 <code>fillInStackTrace</code> 导致了问题，那么我们就看 BeanUtils 是什么时候引入的？排查了一下，从工程创建之初就存在了，一直作为标准的 Property Copy 工具。</p>
+<p>那会不会是以前并不会命中这个 <code>fillInStackTrace</code> 呢？查了一下命中这个 StackTrace 的条件，是由于未知字段引起。</p>
+<p>于是排查了线上的日志，发现线上在出现故障的时候，确实有大量的这种包含未知字段的请求，这类请求平均有 20 个左右的未知字段，光是做一次属性 Copy，就会反复触发 <code>fillInStackTrace</code>！</p>
+<p>行，看上去这个 BeanUtils 有不少贡献，那这个未知字段是什么时候开始的呢？问了一下前端，大概一个多月前他们在某些请求里面加了这些字段作为前端打点用，后端虽然完全用不到也一股脑地传了下去。</p>
+<p>这个变更一个多月前就已经做了，没道理在一个月后再爆发！这 20 个异常字段肯定是非常重要的影响因素，但解释不了为什么这个问题现在才爆发，看上去还会有其他的因素。</p>
+<h3 id="%E4%B8%A4%E5%80%8D%E5%AE%B9%E9%87%8F%E5%8E%8B%E6%B5%8B%E4%B8%8D%E5%8C%85%E5%90%AB%E5%BC%82%E5%B8%B8%E5%AD%97%E6%AE%B5">两倍容量压测不包含异常字段</h3>
+<p>然后笔者又去了解了一下线上两倍容量压测的请求，并不会包含这种未知字段的情况，所以两倍容量压测不会触发这个性能热点。由此可见，压测本身也无法完全模拟线上的情况，要去逼近线上的情况，可能需要更加精细化的流量重放操作。</p>
+<h3 id="%E6%8F%90%E5%87%BA%E7%8C%9C%E6%83%B3-sandbox-%E7%9A%84%E5%BC%95%E5%85%A5%E6%98%AF%E5%AF%BC%E7%81%AB%E7%B4%A2">提出猜想 Sandbox 的引入是导火索</h3>
+<p>从 JVM 的 Stack 来看，Sandbox 的 SpinLock 也占了很大一部分，甚至越到后来这个 SpinLock 占比越多。那么到底是什么时候引入的？</p>
+<p>于是笔者查了一下变更记录，大概是两个星期之前。然后时间拉回到两个星期之前，观察 CPU 的情况，发现在 Sandbox 引入的第三天就观察到了 CPU Throttle 现象，有点像导火索的感觉了。这个 Sandbox 的变更就可能是最后一根稻草。</p>
+<h3 id="sandbox-%E7%A9%B6%E7%AB%9F%E6%98%AF%E5%A6%82%E4%BD%95%E7%82%B9%E7%81%AB%E7%9A%84">Sandbox 究竟是如何点火的</h3>
+<p>当时我们对 Sandbox 单独做了压测。Sandbox 本身已经考虑到了性能，把锁分散在 512 个桶中，每个桶一把锁。只有落入同一个桶的线程同时去拿这把锁，才会发生争抢。</p>
+<p>故障期间，线上的线程数确实大幅增加了。笔者当时想，如果同时执行到 <code>SelfCallBarrier</code> 的线程也多了起来，那争抢同一把锁的机会自然也就增加了。</p>
+<p>同时为了在线下看一下极端锁竞争的影响，我们将原本 512 个桶缩减为 1 个桶，让所有线程都去争抢同一把锁。</p>
+<p>结果发现一个非常有意思的现象，在 CPU 负载只有 30% 左右的时候，锁竞争在整个 <code>read</code> 方法中的耗时占比为 12.4%。而当 CPU 负载达到 90% 以上的时候，这个占比竟然达到了 54%！</p>
+<blockquote>（不过，这个条件确实设定得有点严苛，笔者隐隐觉得这个复现只能说明高 CPU 压力下的 Sandbox 耗时变高，应该还有一些其他因素并没有能够找到，这个问题可以在后半篇三年后的复现中找到答案）</blockquote>
+<p>所以单机的点火条件为：</p>
+<pre><code class="language-text">包含未知字段的异常流量
+    ↓
+BeanUtils 频繁构造异常
+    ↓
+CPU 消耗增加，请求处理耗时上升
+    ↓
+更多请求同时处于处理中
+    ↓
+工作线程数增加
+    ↓
+落入同一个桶中的线程数变多
+    ↓
+SelfCallBarrier 锁竞争加剧
+    ↓
+自旋进一步消耗 CPU
+    ↓
+请求处理耗时进一步上升</code></pre>
+<p>事实上 <code>Sandbox.SelfCallBarrier</code> 在调用顺序上是先于 <code>BeanUtils.populate</code> 的。</p>
+<p>但这两者却共享同一个 JVM 中的线程和 CPU 资源，<code>BeanUtils.populate</code> 首先拉高了线程数和 CPU，自然就影响到了 <code>Sandbox.SelfCallBarrier</code>，后续就是 <code>Sandbox.SelfCallBarrier</code> 来接力了。点火者引起了一阵大火之后最后将自己烧了起来。</p>
+<h2 id="%E6%80%9D%E8%B7%AF%E5%AE%8C%E6%95%B4%E4%B8%B2%E8%81%94-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E4%BA%86%E4%B8%80%E4%B8%8B%E7%BF%85%E8%86%80">思路完整串联，当蝴蝶扇动了一下翅膀</h2>
+<p>至此，笔者的思路大概可以完整串联了。从工程创建之初，使用有性能瓶颈的 BeanUtils 就开始留下隐患。在前端为了打点在部分接口中加入对后端来说的 20 个未知字段后，隐患开始放大。</p>
+<p>再往后，Sandbox 这只蝴蝶也扇了一下翅膀。变更后的第三天就能看到 CPU Throttle。此后系统一直在临界点附近反复横跳，直到那个午高峰，终于迈过了那根线。</p>
+<p>整个时间线如下图所示：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/05-incident-timeline.png" alt="从项目引入 BeanUtils、前端增加打点字段到 Sandbox 变更，变更后第 3 天出现 CPU 限流，午高峰发生故障" loading="lazy"></p>
+<h2 id="%E5%AF%BC%E8%87%B4%E4%BA%86%E9%A3%8E%E6%9A%B4">导致了风暴</h2>
+<p>Sandbox 这只蝴蝶扇了一下翅膀，先在一台机器上刮起了旋风。开头那张图里，最先触顶的机器 A 有几分钟无法对外服务。回过头来看，笔者怀疑那台机器当时已经陷入了亚稳态。</p>
+<p>可为什么第一台机器的 CPU 降下来了，其他机器的 CPU 反倒冲了上去？当时笔者的猜想是，第一台机器失去响应后被自动摘流，原本该由它承接的流量就转到了其他机器上。这些机器本来就在临界点附近反复横跳，多分到这么一点流量，可能就跨过了那根线。</p>
+<p>再往下想一步，假如第一台机器刚恢复、重新接入注册中心，恰好又有别的机器被摘流了呢？那它刚一回来，分到的流量说不定比出问题之前还大！</p>
+<p>这么一来，即使单台机器摘流后能恢复，整个集群也可能在反复摘流和重新接入的过程中陷入亚稳态。当年的监控没有留下逐台摘流的时间，光凭这张 CPU 图，还没法把这个过程完全还原出来。</p>
+<p>这其中单机持续 100% 的现象笔者高度怀疑和 Sandbox 有关，毕竟到最后全是 Sandbox 在 JVM 的 Stack 中。</p>
+<h2 id="%E7%BA%BF%E4%B8%8B%E5%A4%8D%E7%8E%B0">线下复现</h2>
+<p>在故障出现后，笔者提出了这样完整的思路。然后交由对应的业务方进行线下复现。</p>
+<p>我们用一个不包含 IO、只做参数处理（decode 和 Bean Copy）的空接口进行测试。调整了各种参数后，发现 BeanUtils 和 Sandbox 确实对性能影响极大。</p>
+<blockquote>（<strong>注意</strong>：在整理三年前的压测数据时，笔者发现其中有一处数据明显不合理。为了避免错误的数据影响后续分析，三年后笔者和 AI 重新构造了当年的测试场景，进行了复测。下面采用的是复测结果）</blockquote>
+<table><thead><tr><th>请求参数</th><th>关闭 Sandbox</th><th>开启 Sandbox</th></tr></thead><tbody>
+<tr><td>21 个正常字段</td><td>8,156</td><td>5,827</td></tr>
+<tr><td>1 个正常字段 + 20 个未知字段</td><td>1,835</td><td>1,685</td></tr>
+<tr><td>吞吐量下降</td><td><strong>77.5%</strong></td><td><strong>71.1%</strong></td></tr>
+</tbody></table>
+<p>可以看到，首先性能的罪魁祸首是包含异常字段的异常流量，它一瞬间就将 TPS 拉低了 8 成。同时 Sandbox 也对正常流量有较大的性能影响，大概拉低了 30% 左右。</p>
+<p>这也能印证笔者的思路，异常字段大幅度放大了隐患，而 Sandbox 的开启则是最后那个蝴蝶扇动的那一下翅膀，成为了压死系统的最后一根稻草。</p>
+<h2 id="%E4%BF%AE%E5%A4%8D%E5%90%8E%E7%BA%BF%E4%B8%8A%E5%B9%B3%E7%A8%B3">修复后线上平稳</h2>
+<p>当我们将 Apache BeanUtils 修改为 Jackson 并设置了 <code>DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES=false</code>，同时 Sandbox 中移除了那个 <code>SelfCallBarrier</code> 的 SpinLock 后。线上表现平稳再也没出过类似的问题。</p>
+<h2 id="%E9%81%97%E6%86%BE-%E4%B8%89%E5%B9%B4%E5%89%8D%E7%9A%84%E6%8E%92%E6%9F%A5%E5%88%B0%E6%AD%A4%E4%B8%BA%E6%AD%A2">遗憾 - 三年前的排查到此为止</h2>
+<p>最后的结论（抑或者是猜想，毕竟没有复现）在于异常字段触发了 BeanUtils 的性能瓶颈，BeanUtils 的热点 Stack 触发了 Java Sandbox 的性能瓶颈，进而导致 CPU 持续 100% 数分钟。</p>
+<p>在线下压测中，已经证明了异常字段和 Sandbox 对 TPS 有非常重要的影响。但有两个情况始终没有复现：</p>
+<ol>
+<li>CPU 突然从 40% 陡增到 100%</li>
+<li>CPU 达到 100% 并持续数分钟</li>
+</ol>
+<p>在优化上线之后，再也没出现过类似的故障，按理说，故事就到此为止了。</p>
+<p>而笔者虽然还有疑问萦绕心头，但后续的异地多活等一系列复杂又艰难的任务在等着笔者去搞定，于是慢慢淡忘了这件事情。</p>
+<h1 id="%E4%B8%89%E5%B9%B4%E5%90%8E%E7%9A%84%E6%80%A7%E8%83%BD%E8%AF%95%E9%AA%8C%E5%A4%8D%E7%8E%B0-ai-%E6%97%B6%E4%BB%A3">三年后的性能试验复现 - AI 时代</h1>
+<p>三年后，事情突然变得不一样了！首先笔者完成了异地多活，已经可以腾出手来研究之前产线上各种未解之谜。而 AI 的突飞猛进，搭建环境/分析数据/复现现场这些耗时的工作由 AI 完全接手，笔者于是又回忆起了当年小小的疑问，当年那个故障到底怎么回事？（其实，这已经是这个月第 3 个小小的疑问了。哈哈，之前的未解之谜全部由笔者 + AI 攻破了，着实爽了好一阵）。</p>
+<p>坐好了，AI（GPT 6.3 Astra）这个硅基大模型即将带笔者这个碳基小模型起飞！</p>
+<h2 id="%E7%AC%AC%E4%BA%8C%E5%8F%AA%E8%9D%B4%E8%9D%B6%E6%8C%AF%E7%BF%85">第二只蝴蝶振翅</h2>
+<p>AI 这段时间帮助笔者攻克了数个未解之谜（或者说只有高置信推断，没有复现的问题），例如之前的那一篇<a href="https://www.alchemystar.net/articles/bug-with-ai-909a31ae.html">应用被限流</a>，在和 AI 的配合下打出了各种能秀翻我整个十多年 Troubleshooting 生涯的操作，尤其是在笔者最不擅长的线下复现上。</p>
+<p>然后笔者在睡前突然想起来三年前这个留有遗憾的问题，当时故障的很多数据都保留着，何不让 AI 给我复现？</p>
+<p>于是又有一只蝴蝶振翅，只不过这次扇动的是我这么多年的 Troubleshooting 生涯，可能若干年后回望，这是一次标志性的事件。</p>
+<p>这次事件我和 AI 深度配合在非常短的时间内打出了超出我极限的操作！而且重新让我找回了由于 AI 处理问题太快而失去的快乐！</p>
+<h2 id="%E5%80%9F%E5%8A%A9-ai-%E6%8E%92%E6%9F%A5%E9%97%AE%E9%A2%98%E5%92%8C%E4%BB%A5%E5%89%8D%E7%9A%84%E4%B8%8D%E5%90%8C%E4%B9%8B%E5%A4%84">借助 AI 排查问题和以前的不同之处</h2>
+<p>用 AI 复现，操作过程可就和以前完全不一样了哦，笔者只负责猜想以及从 AI 给的反馈中给出新的猜想，逐步降低搜索空间，然后持续观察当前的实验是否符合真实现场，一直到 AI 爆破成功。</p>
+<p>一旦问题的搜索空间坍缩到正确的可暴力搜索的范围内而且和真实现场符合，剩下的就是看 AI 大神的 ShowTime 了。所以，这边笔者写下的排查过程，可能就是和 AI 的互相对垒了。</p>
+<h3 id="%E5%BC%80%E5%A7%8B%E7%9D%80%E6%89%8B%E8%AE%A9-ai-%E5%A4%8D%E7%8E%B0">开始着手让 AI 复现</h3>
+<p>这虽然是写博客的回顾过程，但依旧让笔者心潮澎湃，笔者甚至有一种很想喊出非常中二的一句口号：</p>
+<pre><code class="language-">浮现吧，混沌海！</code></pre>
+<p>是的，让 AI 和我先让整个混沌的现场浮现，然后找到最终的因果链吧！于是把当年详细整理的资料甩给 AI，让它直接在笔者的 Mac 上复现，笔者的 Mac 核数够，AI 在上面搭建 Linux 虚拟机再进行故障注入已经是笔者这个月一直进行的常规操作了。</p>
+<p>于是笔者开始发出了那一次振翅：</p>
+<pre><code class="language-">看一下当年留下的故障复盘，帮我复现一下 BeanUtils 和 Sandbox 这两块。</code></pre>
+<p>整个复现不包含各种工具调用部分都已经超过 11W 字，所以笔者这边会省略大部分的过程，只保留几次关键的转折</p>
+<h2 id="ai-%E5%BC%80%E5%A7%8B-show-%E8%B5%B7%E6%9D%A5%E4%BA%86">AI 开始 Show 起来了</h2>
+<p>好的，下面就是 AI 的自动化搭建环境的 Show Time 了。AI 仔细分析了文档之后，开始了一系列眼花缭乱的操作。</p>
+<pre><code class="language-">1.download对应的源码，checkout当年的代码分支
+2.从GitHub上拉到当年匹配的Sandbox源码
+3.根据当年的故障报告写出最小复现代码，包括异常字段和Sandbox锁竞争
+4.启动Linux虚拟机
+5.在虚拟机上运行复现代码，然后用JFR得出相关数据</code></pre>
+<p>最后给出了 Sandbox 锁竞争的数据</p>
+<table><thead><tr><th>场景</th><th>每秒调用量</th><th>单次 CPU 耗时</th><th>平均抢锁失败次数</th></tr></thead><tbody>
+<tr><td>4 线程不同锁</td><td>8522 万</td><td>45.9 ns</td><td>0</td></tr>
+<tr><td>4 线程同一把锁</td><td>222 万</td><td>1634.6 ns</td><td>92.17</td></tr>
+</tbody></table>
+<p>好的，Sandbox 锁竞争确实会导致 CPU 耗时上涨，而且上涨了大概 35 倍。</p>
+<p>不过这个完全没有解答笔者的疑问，很明显的笔者的提问太粗糙了，并没有准确地问出笔者当年留下的疑惑。</p>
+<p>不过其实这也正常，记忆是慢慢唤醒的，当前这个阶段对我来说是一片混沌海。在和 AI 不停对垒的过程中才能慢慢的摸清笔者到底想知道什么！</p>
+<h3 id="%E7%AC%94%E8%80%85%E6%8F%90%E5%87%BA%E4%BA%86%E5%BD%93%E6%97%B6%E7%9A%84%E9%97%AE%E9%A2%98-%E4%B8%BA%E4%BB%80%E4%B9%88-cpu-%E4%BC%9A%E5%B1%85%E9%AB%98%E4%B8%8D%E4%B8%8B">笔者提出了当时的问题，为什么 CPU 会居高不下</h3>
+<p>笔者紧接着询问 AI：</p>
+<pre><code class="language-">我有点怀疑是BeanUtils拉高之后，放大了Sandbox接力，导致BeanUtils就算触发源减弱之后，CPU还是在居高不下</code></pre>
+<p>AI 大神又是眼花缭乱的一阵操作，各种工具调用故障注入，笔者已经不去看他的操作了，坐等他的结果。</p>
+<p>Codex 回复：</p>
+<pre><code class="language-">你的猜测在本地实验中复现出来了。BeanUtils 引发的负载消退后，Sandbox 确实可能接力，维持 CPU 高位。</code></pre>
+<p>然后给出了时序图和火焰图</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/06-cpu-flame-graphs.png" alt="同桶与分桶的 CPU 时序对比，同桶组撤掉无效字段后 CPU 仍处高位，火焰图热点从异常填栈转向 Spy 回调" loading="lazy"></p>
+<h3 id="%E7%9B%AE%E6%A0%87-3-4-%E4%B8%87-qps-12-%E4%B8%AA%E7%BA%BF%E7%A8%8B%E5%85%A8%E6%8C%A4%E5%9C%A8%E5%90%8C%E4%B8%80%E4%B8%AA%E6%A1%B6%E9%87%8C">目标 3.4 万 QPS，12 个线程全挤在同一个桶里？</h3>
+<p>这不是就完全怼着当年的思路往高了怼么？当年出故障的时候单机峰值也就 580 QPS，这次压测的目标却是每秒 3.4 万个请求，还把 12 个线程全塞进了同一个桶。这样的复现结果，笔者可不服！</p>
+<p>于是笔者就抛出了第二个 Prompt，让复现和故障现场再对齐一下。</p>
+<pre><code class="language-">直接按照当前工程的代码，根据当前工程下自然hash出来的分桶情况来复现，因为一旦BeanUtils触发性能瓶颈后，线程会增加很多</code></pre>
+<p>好的，AI 又开始了一通操作：</p>
+<pre><code class="language-">查看代码，确认线程池，发现最大达到1200
+按照实际工程配置采用 Jetty 9.4.7 版本复现，运行线程自动扩容
+加大压力让线程达到1200最大后，测试是否回落</code></pre>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/07-jetty-threads.png" alt="Jetty 线程池扩到 1,200 个线程后未缩容，恢复正常请求后 CPU 回落到 0.79 核" loading="lazy"></p>
+<p>给了笔者相关数据：</p>
+<table><thead><tr><th>指标</th><th>正常阶段</th><th>BeanUtils 压力阶段</th><th>恢复阶段</th></tr></thead><tbody>
+<tr><td>Jetty 总线程</td><td>100</td><td>1200</td><td>1200</td></tr>
+<tr><td>忙线程峰值</td><td>低</td><td>1200</td><td>回落至 0（采样瞬间）</td></tr>
+<tr><td>CPU 平均占用</td><td>0.44 核</td><td>10.15 核</td><td>0.79 核</td></tr>
+<tr><td>实际使用锁桶</td><td>91</td><td>461</td><td>461</td></tr>
+<tr><td>最大单桶线程数</td><td>3</td><td>10</td><td>10</td></tr>
+<tr><td>存在同桶竞争可能的线程</td><td>17</td><td>1094</td><td>1094</td></tr>
+</tbody></table>
+<p>好消息是线程池确实扩到了 1,200 个线程，其中 1,094 个线程和其他线程共用锁桶。可同桶的线程究竟有多少会同时去抢锁呢？</p>
+<p>再看恢复阶段，线程总数还在 1,200，CPU 却已经回落到 0.79 核。坏消息是，异常流量撤掉后 CPU 持续满载的现象，还是没复现出来。</p>
+<h3 id="%E7%9C%8B%E6%9D%A5%E8%BF%98%E6%98%AF%E5%BE%97%E8%BF%9B%E4%B8%80%E6%AD%A5%E5%AF%B9%E9%BD%90-%E5%AE%B9%E5%99%A8%E4%BC%9A%E5%87%BA%E7%8E%B0-cpu-throttle">看来还是得进一步对齐，容器会出现 CPU Throttle</h3>
+<p>啊哈，没复现也正常，如此轻易地复现岂不是少了很多意思。和 AI 进行更深入的对齐吧。</p>
+<pre><code class="language-">线上使用的是容器，出现了CPU Throttle，对齐吧</code></pre>
+<p>AI 在复现场景中增加了 CPU Throttle，复现了线程数增长的现象，而且在停止异常流量后，CPU 还出现了明显的拖尾。如下图所示：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/08-cpu-tail.png" alt="停止投放无效字段后旧请求仍在执行，开启和关闭 Sandbox 回调的两组都出现了 CPU 拖尾" loading="lazy"></p>
+<p>嗯，很合理，异常触发源让 CPU 打满后，大量请求排队在队列中，在撤掉异常流量后队列中累积了大量的请求，所以 CPU 还会持续一段时间，所以 CPU Throttle 在后续阶段也会出现很正常。</p>
+<p>而且还有一个发现，那就是：</p>
+<pre><code class="language-">这次的实验结果，即使关闭 Sandbox 回调之后，也能复现明显的CPU拖尾！</code></pre>
+<h3 id="%E5%BC%82%E5%B8%B8%E6%B5%81%E9%87%8F%E5%8F%AF%E8%83%BD%E6%98%AF%E4%B8%80%E6%B3%A2%E5%B0%96%E5%88%BA-%E4%BD%86%E5%90%8E%E7%BB%AD%E5%8F%AF%E8%83%BD%E8%BF%98%E6%9C%89%E5%B0%91%E9%87%8F%E7%95%99%E5%AD%98">异常流量可能是一波尖刺，但后续可能还有少量留存</h3>
+<p>笔者又开始了新的脑洞：</p>
+<pre><code class="language-">1.当我们异常请求打过来之后把CPU拉高，但后续异常流量不一定全部清零了，可能还存在少量的异常流量
+2.异常流量把CPU拉高之后，是不是正常请求也会大量报错，例如访问中间件超时之类，导致正常请求也在fillInStackTrace</code></pre>
+<p>Okay，我们的 AI 大神又开始操作了。这轮实验里，峰值过后只要还保留之前约 5% 的异常流量，CPU 就能持续满载！</p>
+<p>另外，正常请求发生超时，构造异常也确实会有额外的开销。</p>
+<h3 id="%E7%9C%8B%E6%9D%A5%E5%92%8C-sandbox-%E5%85%B3%E7%B3%BB%E4%B8%8D%E5%A4%A7">看来和 Sandbox 关系不大？</h3>
+<p>按照这个套路，看上去和 Sandbox 关系不大？不对啊，笔者发出了经常听到的灵魂一问！</p>
+<pre><code class="language-">为什么以前没问题？上了Sandbox才有问题！给我看一下加了Sandbox和不加Sandbox的结果！</code></pre>
+<p>好的，AI 大神又开始操作，通过疯狂的开关 Sandbox 的注入开关，发现 Sandbox 确实会导致 P99 延迟变得很高，但这个现象影响的也就是 P99 而已。</p>
+<h3 id="%E7%A8%8D%E7%AD%89-%E7%BA%BF%E4%B8%8B%E5%A4%8D%E7%8E%B0%E6%98%AF%E6%80%8E%E4%B9%88%E9%87%87%E7%94%A8-sandbox-%E7%9A%84">稍等，线下复现是怎么采用 Sandbox 的？</h3>
+<p>笔者突然在想，是不是复现使用的 Sandbox 注入方式不对啊，于是让 AI 检查一下。果然，AI 发现了差异：</p>
+<pre><code class="language-">当前的复现脚本，Sandbox注入的是BeanUtils。而之前故障的注入是HttpInput.read！</code></pre>
+<p>Sandbox Hook 的是 Jetty 的 <code>HttpInput.read</code>！也就是说一个 4K 的报文，要走对应的热点路径 4000 次！而我们之前的复现脚本按字段回调只走 21 次！</p>
+<h3 id="%E5%A5%BD%E5%90%A7-%E8%B0%83%E6%95%B4-sandbox-%E6%8F%92%E6%A1%A9%E5%88%B0-httpinput-read-%E7%BB%A7%E7%BB%AD%E6%A8%A1%E6%8B%9F">好吧，调整 Sandbox 插桩到 HttpInput.read 继续模拟</h3>
+<p>行，我们又开始了进一步的模拟操作了。又复现了，在初始异常流量打高与撤峰后，又观察到了火焰图热点 Stack 转移的现象。</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/09-byte-callbacks.png" alt="逐字节触发 Sandbox 回调时，撤峰后异常填栈占比从 40.8% 降至零，Spy 回调占比从 2.4% 升至 19.3%" loading="lazy"></p>
+<p>确实当前维持高位了，而且还发现一个重要的表现，就是异常流量在后续不存在之后，正常流量还是足以维持过载状态。当前的过载路径为：</p>
+<pre><code class="language-">BeanUtils 异常填栈
+        ↓
+CPU Throttle
+        ↓
+请求积压，线程扩容至 1200
+        ↓
+大量并发请求竞争 Sandbox 和 BeanUtils 的锁
+        ↓
+正常请求处理能力下降
+        ↓
+正常请求到达 4300 QPS &gt; 处理能力 2963 QPS
+        ↓
+积压无法消除
+        ↓
+持续高并发、持续限流</code></pre>
+<h3 id="4-300-qps-%E7%BA%A6%E4%B8%BA%E5%BD%93%E5%B9%B4%E5%8D%95%E6%9C%BA%E5%B3%B0%E5%80%BC-580-qps-%E7%9A%84-7-4-%E5%80%8D-%E8%BF%98%E6%98%AF%E6%B2%A1%E5%AF%B9%E9%BD%90">4,300 QPS，约为当年单机峰值 580 QPS 的 7.4 倍，还是没对齐</h3>
+<p>好吧，这次复现的数据确实支撑我们之前的假设，异常流量打高后，Sandbox 会后续接力 CPU，导致持续 100%。</p>
+<p>但这可是 4300 QPS 啊，这只能说在极限 TPS 下有这个隐患，和我们当年故障的 580 QPS 离得还很远啊。所以笔者又开始了下一步的要求：</p>
+<pre><code class="language-">580QPS的原因是由于处理耗时，所以你可以增加一些处理QPS的耗时模拟下，但是这个处理耗时增加了。模拟的cpu的平均利用率不能和之前差距太多</code></pre>
+<p>行，保持 580 QPS + 1 KB 请求体 + 22 个有效字段 + 异常追加 26 个未知字段 + Sandbox 插桩 <code>HttpInput.read</code>。</p>
+<p>完全模拟不出来了，AI 大神给了我建议：</p>
+<pre><code class="language-">我认为接下来真正值得模拟的是等待结束后的集中唤醒和积压泄洪。当前实验的请求到达和等待结束都相对均匀，缺少 throttle 导致的集中恢复执行场景。</code></pre>
+<h3 id="%E5%97%AF-%E6%B3%84%E6%B4%AA%E7%8E%B0%E8%B1%A1%E7%A1%AE%E5%AE%9E%E5%80%BC%E5%BE%97%E8%80%83%E8%99%91-%E4%BD%86%E7%AC%94%E8%80%85%E5%85%88%E5%BE%97%E5%AE%A1%E8%AE%A1-cpu-%E6%98%AF%E5%A6%82%E4%BD%95%E6%A8%A1%E6%8B%9F%E7%9A%84">嗯，泄洪现象确实值得考虑，但笔者先得审计 CPU 是如何模拟的</h3>
+<p>问了一下 AI 他是怎么模拟的，直接给我甩过来代码</p>
+<pre><code class="language-">public void handleRequest() {
+    // 真实 Jetty 表单解析
+    // 每字节触发一次 Sandbox 回调
+    decodeUtf8To();
+
+    // 历史版本真实 BeanUtils
+    BeanUtil.transMap2Bean();
+
+    // 模拟业务及下游耗时
+    Thread.sleep(2065);
+
+    // 请求结束
+}</code></pre>
+<p>看了代码段之后，笔者就瞬时吐槽起来了：</p>
+<pre><code class="language-">额。。。你这个sleep明显就在微观程度平均了CPU。。。。。</code></pre>
+<p>AI 大神确实强啊，一瞬间就明白了。我们需要的是在微观并发层面集中冲高 CPU 的现象，于是通过采用均匀到达集中唤醒的方式模拟冲高，如下所示：</p>
+<pre><code class="language-">时间 ──────────────────────────────────►
+
+线程1  ██░░░░░██░░░░░░░████
+线程2    ██░░░██░░░░░░░████
+线程3      ██░██░░░░░░░████
+线程4  ██░░░░░██░░░░░░░████
+              ↑          ↑
+          RPC集中返回   Throttle解除
+                         并发冲高</code></pre>
+<h2 id="%E5%BE%AE%E8%A7%82-cpu-%E5%B9%B6%E5%8F%91%E5%86%B2%E9%AB%98%E5%90%8E%E7%9A%84%E6%A8%A1%E6%8B%9F">微观 CPU 并发冲高后的模拟</h2>
+<p>AI 又回报喜讯，抓到我们怀疑的现象了。580 QPS、512 桶自然哈希，没有人为延长持锁时间，实际出现了持锁超过 200 ms、同桶线程连续抢锁失败近 200 万次的情况。</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/10-lock-hold.png" alt="580 QPS 实验中，182 号桶的持锁线程持锁 201.25 ms，另一线程等待 217.73 ms，抢锁失败近 200 万次" loading="lazy"></p>
+<p>啊哈，一个线程竟然等了 217.73 ms，其中有 196.16 ms 和另一个线程的持锁时间重叠！这段等待也包含线程没被调度的时间。混沌海感觉一点一点开始秩序化了！</p>
+<p>AI 也非常贴心地给我做了受控实验，当一个线程获取到这把 SpinLock 之后紧接着被调度出去，另一个线程在 on cpu 的时候就可能消耗接近一整个核心！如下面所示：</p>
+<pre><code class="language-text">时间       0ms          20ms          40ms          60ms
+           │             │             │             │
+线程 A     获取锁 ───────────失去调度机会────────────── 释放锁
+           │                                         │
+线程 B     ███████████████████████████████████████████ 获取锁
+           └────────── 持续执行 tryLock ─────────────┘
+
+线程 A CPU  ≈ 0ms
+线程 B CPU  ≈ 60ms</code></pre>
+<p>所以这个 SpinLock 在 1200 个线程竞争 512 个桶，也就是平均一个桶才 2.34 个线程的时候，也会放大得很严重。一个被调度走了，而另一个在疯狂 Spin。</p>
+<p>在此，笔者列出原始 Sandbox 的实际代码，小看这里面的任何一行代码都可能翻车哦^_^</p>
+<pre><code class="language-">void cleanAndInit() {
+    for (int i = 0; i &lt; 512; i++) {
+        nodeArray[i] = createTopNode();
+    }
+}
+
+Node createTopNode() {
+    return new Node(null, new ReentrantLock());
+}
+
+Node enter(Thread thread) {
+    final Node top =
+        nodeArray[abs(thread.hashCode()) % 512];
+
+    final Node node = new Node(thread);
+
+    try {
+        while (!top.lock.tryLock()) ;&lt;==========注意，笔者和AI的Attention都放在这一行 ^_^
+
+        insert(top, node);
+    } finally {
+        top.lock.unlock();
+    }
+
+    return node;
+}</code></pre>
+<p>叠加上 CPU 的 Throttle 会更加严重，如果是 8 核 CPU，一个线程在那疯狂 Spin 50 ms 就消耗掉半个核，而期间没有做任何的实际任务！</p>
+<p>如果有 16 个线程出现这种 Spin 的现象，就相当于 CPU 彻底耗尽，然后就会出现 Spin =&gt; Throttle =&gt; Spin =&gt; Throttle 这种现象，业务没有任何推进。</p>
+<p>当然这个只是极端情况，我们还要考虑线程公平调度的话，很多线程还会调度回来的。</p>
+<p>而且在这次的复现中，确实模拟出来了异常请求完全清零之后，CPU 仍然在高位维持了两分多钟的现象。如下图所示：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/11-four-bucket-stress.png" alt="580 QPS 下，4 桶压力组在异常流量消退后仍长时间接近满载，抢锁失败改为阻塞后 CPU 回落" loading="lazy"></p>
+<h3 id="4-%E6%A1%B6%E5%8E%8B%E5%8A%9B%E6%B5%8B%E8%AF%95-%E6%88%91%E5%8E%BB-512-%E4%B8%AA%E6%A1%B6%E7%BB%99%E6%88%91%E5%8E%8B%E7%BC%A9%E5%88%B0-4-%E4%B8%AA-%E8%BF%99%E8%83%BD%E8%AF%B4%E6%98%8E%E5%95%A5">4 桶压力测试？我去，512 个桶给我压缩到 4 个，这能说明啥？</h3>
+<p>又复现了？仔细看看，4 桶压力测试？笔者一通黑人问号。都 4 个桶强行模拟这种情况了，这不废话吗，我都不用压力复现，我自己用脑子想都肯定会有问题吧。</p>
+<p>不行，这只能是强行复现，让 AI 给笔者看一下差距多大，在当前的工程代码下面会不会有某些流量集中到某些桶的现象。如果集中到某几个桶，4 桶压力测试才有一定的说服力。下面是 AI 实测：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/12-bucket-distribution.png" alt="同一批 Jetty 请求线程自然分到 512 桶时最大桶有 7 个线程，压缩到 4 桶后最大桶有 323 个线程" loading="lazy"></p>
+<p>天差地别！自然分到 512 个桶时，最大的桶才 7 个线程，压缩到 4 个桶后，最大的桶里挤了 323 个线程。行，那就让 AI 给我换几个桶数，看看 CPU 在什么情况下才会居高不下。</p>
+<h3 id="%E6%B5%8B%E8%AF%95%E4%B8%8D%E5%90%8C%E6%A1%B6%E6%95%B0%E4%B8%8B%E7%9A%84%E6%95%B4%E4%BD%93-cpu-%E5%88%86%E5%B8%83">测试不同桶数下的整体 CPU 分布</h3>
+<p>好吧，确实还是太理想了，都不说 512 桶了，32 桶都毫无压力啊，也就 6 桶的时候会有点压力。明显这次的 4 桶也是一个强行测试的结果。</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/13-bucket-count.png" alt="异常请求清完后，512 桶组平均占用 CPU 配额的 32.2%，6 桶组为 66.3%，4 桶组为 90.9%" loading="lazy"></p>
+<h2 id="%E5%95%8A%E5%93%88-%E7%AA%81%E7%84%B6%E6%83%B3%E8%B5%B7%E6%9D%A5-cpu-throttle-%E6%88%91%E4%B9%8B%E5%89%8D%E5%B0%B1%E8%AF%A6%E7%BB%86%E7%A0%94%E7%A9%B6%E8%BF%87">啊哈，突然想起来 CPU Throttle，我之前就详细研究过！</h2>
+<p>在<a href="https://www.alchemystar.net/articles/bug-with-ai-909a31ae.html">笔者之前的博客</a>中，笔者就详细地研究过。</p>
+<p>容器的 8 核和虚拟机的 8 核是完全不一样的，容器的 8 核只是时间片而已！一旦没有绑核，JVM 的线程可以分散到整个物理机上的 64 核上的话！那么理论上在一个时间片周期（100 ms）之内只需要 12.5 ms 就可能烧穿 quota，其他所有的线程就会等待 87.5 ms！</p>
+<p>（当年确认的机器规格是 8C8G。这里按 8 核 <a href="https://docs.kernel.org/scheduler/sched-bwc.html">CPU 配额</a>、64 个逻辑核同时跑满来推算，实际能调度到多少个核没查到。）</p>
+<p>于是笔者非常兴奋地提出了新的 hint：</p>
+<pre><code class="language-">oh，我想起来了，cpu quota虽然配置了8核但可能会分布在64核上，短暂冲高后被throttle</code></pre>
+<p>AI 大神提示这是非常关键的信息，之前的模拟可能低估了瞬时并行度对 Sandbox 自旋的影响。于是做了一个实验：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/14-quota-period.png" alt="4 个逻辑 CPU 同时运行时，半核配额在 100 ms 周期内约 12.5 ms 用完，随后停顿约 87.5 ms" loading="lazy"></p>
+<p>是的，在这种极端情况下，确实和笔者计算的一致。</p>
+<p>然后笔者的 Attention 开始聚焦到了 AI 大神都没有 Attention 到的地方，那就是持锁周期，这种放大停顿时间的 CPU quota 机制明显会放大持锁周期。看笔者的 Attention：</p>
+<pre><code class="language-">笔者:是的呀，你看看其实是一瞬间少量的核数烧掉了所有quota，然后其他的都在停顿。这样很明显的那个spinlock的一直烧，然后其他的线程无法调度
+笔者:理论上来说，核数越多burn的越快，停顿时间越长
+笔者:你要想，就算恢复之后可能还是那个自旋的在spin</code></pre>
+<p>AI 在接收到碳基小模型的 Attention 之后，立刻展开了调查，去复现碳基小模型的灵光一闪。还真是，如下图所示（这次模拟的环境是 8 CPU 2 核 quota 时间片） ：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/15-cross-period-spin.png" alt="8 个 vCPU 共享 2 核配额时，同一批线程跨过两次限流停顿，配额恢复后继续争抢同一把锁" loading="lazy"></p>
+<p>配额恢复后，原来的线程还在同一把锁上疯狂 spin，甚至连续跨越了两个 throttle 周期。确实验证了笔者说的跨周期自旋机制，如果多个桶交替出现这种跨周期自旋，有可能就让整个 JVM 持续耗尽配额！</p>
+<p>单把锁释放之后，其他桶开始接力，最终导致 CPU 持续满载！</p>
+<p>但核心问题还是有没有复现线上持续满核的现象！而且宿主机的核数/cgroup 这个倍数越大，那么这种情况就越严重！</p>
+<p>所以继续复现吧，复现这种 8 倍（64 核心/8 时间片）的现象，如下图所示：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/16-parallelism.png" alt="8 倍并行度下，配额恢复后争锁线程先于持锁线程运行，自然分桶实验中异常流量消退后 CPU 仍有波动" loading="lazy"></p>
+<p>得出一个结论：</p>
+<pre><code class="language-">1.自旋线程真的把下一周期的 CPU 烧掉了
+2.跨周期自旋放大机制已经复现，异常流量消退后的 CPU 抬升也复现了，但持续满核仍未复现。</code></pre>
+<p>虽然持续满核仍未复现，但是我们的机制可以进一步推导为这个现象：</p>
+<pre><code class="language-">BeanUtils 异常请求冲高
+       ↓
+大量业务线程积压、线程池扩张
+       ↓
+瞬间并行度达到 64 核
+       ↓
+12.5ms 耗尽整个周期的 CPU 配额
+       ↓
+持锁线程和自旋线程停顿 87.5ms
+       ↓
+配额恢复，原来的线程继续自旋
+       ↓
+有效业务算力下降、下游超时、异常增加
+       ↓
+更多请求积压、更多线程参与竞争
+       ↓
+下一周期再次快速耗尽配额
+       ↺</code></pre>
+<p>笔者隐隐有种感觉，离真相越来越近了。CPU 已经出现拖尾了，就感觉还差最后一环了！</p>
+<h2 id="%E4%BA%9A%E7%A8%B3%E6%80%81-%E7%AC%94%E8%80%85%E5%88%9A%E5%88%9A%E5%86%99%E8%BF%87%E5%8D%9A%E5%AE%A2%E6%8F%8F%E8%BF%B0%E4%BA%86%E4%BA%9A%E7%A8%B3%E6%80%81">亚稳态！笔者刚刚写过博客描述了亚稳态！</h2>
+<p>这次的 Hint 非常有意思！笔者打开另一个 Codex 窗口，这个窗口就是来点评笔者的各种博客的，其中就有一篇 AI 点评为高质量的博客：<a href="https://www.alchemystar.net/articles/bug-key-c35d61ac.html">解 Bug 之路-隔离故障点后业务不恢复？-热点 Key 处理与亚稳态故障</a></p>
+<p>其中提到了这样一个亚稳态循环，如下图所示：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/17-retry-feedback.png" alt="消费能力恢复后，用户请求和重试请求的总速率仍超过消费速率，积压、超时和重试形成循环" loading="lazy"></p>
+<p>另一个读满我博客的 Codex 看了我现在的复现手稿后，反手就给我来了这么一个巨大的 hint！就有一种什么感觉呢？</p>
+<pre><code class="language-">几个月前的我被现在的我跨时空召唤，借助Codex降临，和我打出了致命一击</code></pre>
+<p>我靠，在那一瞬间我的脑中好像炸响了一道惊雷，思绪纷飞间万千联系全部涌来。</p>
+<p><a href="https://www.usenix.org/conference/osdi22/presentation/huang-lexiang">亚稳态</a>的形成条件是什么：</p>
+<pre><code class="language-">生产者&gt;消费者 产生积压！</code></pre>
+<p>那产生初始积压的条件是什么？</p>
+<pre><code class="language-">初始异常流量带来的CPU 100%消耗，让过来的请求堆积到队列中！</code></pre>
+<p>异常流量没了之后，会怎么样？</p>
+<pre><code class="language-">大量的请求在堆积后，一旦放开闸门，会如泄洪一样让所有的线程在做decode这样的高CPU消耗操作，比平时会高出何止数倍</code></pre>
+<p>？？？？？请求堆积泄洪？？？这个不又是我另一篇博客的现象么<a href="https://www.alchemystar.net/articles/bug-with-ai-909a31ae.html">《解 Bug 之路-with AI-应用被限流？》</a>，我靠，在这篇文章中，大量的泄洪又会造成 CPU Throttle，CPU Throttle 又会拉低消费者的速率，拉低消费者的速率又会导致堆积！整个处理永远在颠簸中无法自拔！</p>
+<p>心随念转间，我仿佛抓到了那冥冥之中的真相！</p>
+<p>哈哈，笔者写博客写到这里的时候，仿佛又经历了当时那种五雷轰顶的顿悟感，这就是笔者写博客的核心乐趣！</p>
+<p>笔者非常高兴地提出了猜想！！！！！！！！！提出了那致命一击的 Prompt：</p>
+<pre><code class="language-">实验中正常请求等待下游 2.065 秒，580 QPS，线程池上限 1200。 这样导致后续泄洪的就很少了哇。。。所以这次还少了积压的因素吧。是否如果能在相同正常流量下，短暂关闭自旋让系统恢复，然后重新开启自旋，系统依旧保持低负载，直到下一次异常脉冲才重新进入高负载，那就非常接近《亚稳态》里面最精彩的部分了。</code></pre>
+<p>AI 大神似乎也被我感染，一通操作之后说出了哈哈！这次我就不转述了，直接贴原文：</p>
+<pre><code class="language-">哈哈，这次真的抓到了你说的那个现象。在放大锁竞争的对照实验中，出现了非常接近亚稳态的行为。而且最精彩的是，恢复自旋后，系统确实可以继续保持低负载，直到下一次积压集中释放。</code></pre>
+<p>这次先用 4 个桶 放大锁竞争，正常流量保持在 580 QPS，看看两次泄洪之后会发生什么。</p>
+<table><thead><tr><th>时间</th><th>系统行为</th><th>平均 CPU</th><th>完成 QPS</th></tr></thead><tbody>
+<tr><td>2–8 s</td><td>正常运行，SpinLock 开启</td><td>17.14%</td><td>580</td></tr>
+<tr><td>12–17 s</td><td>第一次泄洪</td><td><strong>约 100%</strong></td><td>172</td></tr>
+<tr><td>17–26.58 s</td><td>抢锁失败转阻塞，消化积压</td><td>86.07%</td><td>1,009</td></tr>
+<tr><td>26.58–54 s</td><td><strong>重新开启 SpinLock</strong></td><td><strong>12.57%</strong></td><td><strong>580</strong></td></tr>
+<tr><td>58–79 s</td><td>第二次泄洪</td><td><strong>约 100%</strong></td><td>161</td></tr>
+</tbody></table>
+<p>有意思，抢锁失败改成阻塞之后，消化积压这段时间的平均 CPU 还有 86.07%，但每秒能完成 1,009 笔，已经超过了每秒新来的 580 笔！</p>
+<p>等积压排空，重新开启自旋，CPU 也只有 12.57%。直到第二次泄洪，完成速率又掉到了每秒 161 笔，积压又开始增长了。</p>
+<pre><code class="language-">                 正常状态
+          580 QPS，CPU 12.57%
+                     │
+              短暂积压、集中释放
+                     ↓
+              Sandbox 自旋激增
+                     ↓
+            CPU quota 快速耗尽
+                     ↓
+              有效处理能力下降
+                     ↓
+          处理 161 QPS &lt; 输入 580 QPS
+                     ↓
+               请求进一步积压
+                     │
+                     └──→ 更多自旋 ──┐
+                            ↑        │
+                            └────────┘
+
+              临时阻塞，排空积压
+                     ↓
+                 恢复自旋
+                     ↓
+          580 QPS，CPU 12.57%</code></pre>
+<p>同样的输入速率、同样的锁策略、同一个 JVM，仅仅因为之前经历的负载不同，就表现出截然不同的处理能力。也就是说：</p>
+<pre><code class="language-">同样是 580 QPS，积压排空后能稳稳接住，第二次泄洪后却越积越多。可这次毕竟只用了 4 个桶，换回 512 个桶呢？</code></pre>
+<h3 id="%E5%B8%A6%E5%85%A5%E4%B9%8B%E5%89%8D%E6%89%80%E6%9C%89%E7%9A%84%E5%AF%B9%E9%BD%90%E6%9D%A1%E4%BB%B6-%E5%BC%80%E6%95%B4">带入之前所有的对齐条件，开整</h3>
+<p>这时候，笔者直接对 AI 大神说了一句开整！AI 大神搞了一圈之后，非常的高兴，仿佛也感受到了笔者的喜悦：</p>
+<pre><code class="language-">整出来了，哈哈哈。512 个自然哈希桶下，也复现了亚稳态过载的特征。</code></pre>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/18-backlog-release.png" alt="512 个自然哈希桶下，比较 2 KB 与 4 KB 请求的积压恢复情况，4 KB 组临时串行解析和绑定后排空积压" loading="lazy"></p>
+<p>等等，怎么从之前的 1 KB 变成 4 KB 了？因为换回 512 个桶之后，拿 1 KB 的表单再试，持续满核的现象又复现不出来了！不过这个1 KB 是实验起步时选的值。印象中当年线上请求体至少有 2 KB，加上前端那一大堆打点参数，搞不好就接近 4 KB 了！具体分布已无从核实。仔细一想，这次打点可能一头让 BeanUtils 多抛异常，另一头又把表单拉长，增加了 Sandbox 的回调次数！</p>
+<p>再看图里的第一组。2 KB 的请求第二次泄洪后，前 10 秒 CPU 平均已经到了 98.21%，可每秒竟然还能处理 611.2 笔！每秒新来 580 笔，还能顺手消化掉 31 笔积压。换成 4 KB 再看，同样是 CPU 接近满载，积压却越攒越多了！</p>
+<p>最精彩的是第三组。这一轮恢复到 512 个自然哈希桶，全程计划到达 580 QPS，8 vCPU 共享 1 核配额，使用 4 KB 正常请求。</p>
+<p>等等，配额缩了，QPS 可没缩啊！同样是 580 QPS，按产线 8 核配额算，平均每笔有 13.79 ms 的 CPU 预算，实验里只有 1.72 ms。这轮验证的是积压能否自我维持，推不出当年产线的临界 QPS。</p>
+<table><thead><tr><th>阶段</th><th>平均 CPU</th><th>完成 QPS</th></tr></thead><tbody>
+<tr><td>正常运行</td><td>20.71%</td><td>580</td></tr>
+<tr><td>第一次积压释放</td><td>97.44%</td><td>40.8</td></tr>
+<tr><td>临时干预，清理积压</td><td>51.81%</td><td>1,854</td></tr>
+<tr><td>恢复并发和自旋，持续 33 秒</td><td>22.22%</td><td>580</td></tr>
+<tr><td>第二次积压释放，持续 21 秒</td><td><strong>99.68%</strong></td><td><strong>361</strong></td></tr>
+</tbody></table>
+<p>看到没，第二次积压释放后的 21 秒里，平均 CPU 达到了 99.68%！</p>
+<p>再对比图里的两组 4 KB 实验，单独把自旋改成阻塞，观察期内没能恢复。再加上临时串行化表单解析和 BeanUtils 绑定，积压只用了 3.71 秒就排空了。 随后撤销全部干预，系统依旧保持低负载，直到下一次脉冲。</p>
+<p>这段后面要考！笔者把串行化的受控实验代码贴在这里。</p>
+<pre><code class="language-">admission.lock(); 
+try {
+    UrlEncoded.decodeUtf8To(input, params, ...);
+    BeanUtils.populate(bean, params);
+} finally {
+    admission.unlock();
+}
+</code></pre>
+<p>我去，当时这个串行化我就觉得很奇怪，这个串行化就恢复了感觉很不对啊，不过由于在复现的巨大快乐涌现下，笔者的 Attention 涣散了！</p>
+<h2 id="%E8%BF%99%E5%B0%B1%E7%BB%93%E6%9D%9F%E4%BA%86%E5%90%97-%E8%BF%98%E6%B2%A1%E6%9C%89-%E7%AC%94%E8%80%85%E5%91%A8%E6%9C%AB%E6%95%A3%E6%AD%A5%E5%8F%88%E6%9C%89%E4%BA%86%E6%96%B0%E6%83%B3%E6%B3%95">这就结束了吗？还没有，笔者周末散步又有了新想法</h2>
+<p>由于这一次复现的过程让笔者 Attention 非常聚焦，积累了大量千头万缕的思绪。虽然笔者觉得可以到此为止了，亚稳态 + 泄洪，完美！但好像笔者的潜意识还没有放下，还在高速运转。</p>
+<p>在笔者例行的周末散步过程中，又有个想法模糊成形了。</p>
+<pre><code class="language-">多核会减少背压！！！因为一瞬间64核全部在decode 然后后面IO型的自然调度 天然倾向于CPU密集型任务 这样是docker和虚拟机 绑核和不绑核的区别 天然颠簸</code></pre>
+<p>AI 果然是极其聪明，瞬间就知道了我想表达什么，接着我的思路往下说：</p>
+<pre><code class="language-">哦！我明白你的意思了。多核削弱了 CPU 并行度本身提供的天然背压，却没有增加整个周期的 CPU 预算。这确实是我们之前忽略的一个视角。</code></pre>
+<p>AI 直接把笔者模糊的想法说了出来：</p>
+<pre><code class="language-">共享 CPU quota 会产生另一层事实上的资源倾斜。
+
+假设：
+
+64 个线程正在 Decode、BeanUtils、Spin。
+其余 1,136 个线程正在等待 IO。
+第 12.5ms，CPU 配额耗尽。
+第 20ms，大量下游 RPC 返回。
+此时即使 IO 线程拥有更高的调度优先级，也可能已经没有可用配额了。它们只能等到下一个周期。这就形成了一个非常有意思的现象：持续 Runnable 的线程可以提前消费掉未来才会被唤醒的线程所需要的 CPU 预算。</code></pre>
+<p>我去，等下游返回的线程终于醒了，这个周期的 CPU 配额可能早就被前面那批 Decode 线程用光了！哪怕调度器对两边一视同仁，先跑起来的线程也占了先机。于是，我们的亚稳态模型可以再往前推一步。</p>
+<pre><code class="language-">积压请求集中释放
+        ↓
+大量线程同时 Decode
+        ↓
+锁竞争、自旋增加
+        ↓
+提前耗尽 CPU quota
+        ↓
+IO 返回线程无法及时处理
+        ↓
+超时、请求生命周期延长
+        ↓
+在途请求增多、线程池扩张
+        ↓
+下一周期更多线程同时竞争
+        ↓
+再次提前耗尽 quota
+        └────────── 正反馈</code></pre>
+<p>但是，AI 的 Attention 就开始发挥出实力了，他还记得有个串行化 Decode 由于重新引入了入口背压，限制了 CPU 密集阶段的瞬时并行度，给后续 IO 返回处理留下了执行预算。</p>
+<p>按照笔者现在的背压理论，串行化把请求挡在了 Decode 入口。之前单独把 Sandbox 的自旋改成阻塞都无法恢复，再把背压给提一下，让生产者 &lt; 消费者，3.71 s 就恢复了，感觉这个理论非常 Match。</p>
+<p>好好好，继续 gogogo，既然我们的理论可以解释这个 decode 串行的反常现象，就非常值得再搞一遍！</p>
+<h2 id="%E5%A4%A9%E7%84%B6%E8%83%8C%E5%8E%8B%E5%92%8C%E5%A4%A9%E7%84%B6%E9%A2%A0%E7%B0%B8%E9%9D%9E%E5%B8%B8%E6%98%8E%E6%98%BE">天然背压和天然颠簸非常明显</h2>
+<p>Codex 固定了 1 核 CPU 配额、580 QPS、4 KB 正常请求、512 个自然哈希桶、1,200 个工作线程。每组独立运行两次，共十轮实验。最后发现笔者推论出的&quot;天然背压&quot;和&quot;天然颠簸&quot;非常明显。如下图所示：</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/19-cpu-backpressure.png" alt="固定 1 核配额，放开到 8 个 vCPU 后积压持续增长，限制解析并发为 2 后积压消退，回调迟到比例下降" loading="lazy"></p>
+<p>（这组对照只在同一台 ARM64 虚拟机里调整 JVM 能用的 vCPU 范围，vCPU 没绑物理核，不能直接外推到所有容器和虚拟机。）</p>
+<p>这个图中有几个结论：</p>
+<h3 id="1-%E5%8F%AF%E8%B0%83%E5%BA%A6%E6%A0%B8%E6%95%B0%E8%B6%8A%E5%A4%9A-%E6%81%A2%E5%A4%8D%E8%83%BD%E5%8A%9B%E5%8F%8D%E8%80%8C%E4%B8%8B%E9%99%8D">1. 可调度核数越多，恢复能力反而下降</h3>
+<table><thead><tr><th>可调度 CPU</th><th>恢复耗时</th><th>最后 10 秒 CPU</th><th>完成 QPS</th><th>末尾积压</th></tr></thead><tbody>
+<tr><td>1 核</td><td>1.9 s</td><td>17.9%</td><td>580</td><td>0</td></tr>
+<tr><td>2 核</td><td>1.9–2.0 s</td><td>20–23%</td><td>580</td><td>0</td></tr>
+<tr><td>4 核</td><td>5.9–6.2 s</td><td>20–24%</td><td>580</td><td>0</td></tr>
+<tr><td><strong>8 核</strong></td><td><strong>21 s 内未恢复</strong></td><td><strong>99.2–99.3%</strong></td><td><strong>446–470</strong></td><td><strong>5,160–5,650</strong></td></tr>
+<tr><td>8 核，限制解析并发为 2</td><td>2.5–2.9 s</td><td>20–23%</td><td>580</td><td>0</td></tr>
+</tbody></table>
+<p>保留 8 核调度范围、保留原始自旋逻辑，仅限制 Decode 和 BeanUtils 的并发度，系统就恢复了。</p>
+<h3 id="2-io-%E5%9E%8B%E4%BB%BB%E5%8A%A1%E7%A1%AE%E5%AE%9E%E5%8F%97%E5%88%B0%E4%BA%86%E4%B8%A5%E9%87%8D%E5%BD%B1%E5%93%8D">2. IO 型任务确实受到了严重影响</h3>
+<table><thead><tr><th>可调度 CPU</th><th>回调迟到比例</th></tr></thead><tbody>
+<tr><td>1 核</td><td>7.9%–9.7%</td></tr>
+<tr><td>2 核</td><td>4.0%–6.4%</td></tr>
+<tr><td>4 核</td><td>18.6%–19.9%</td></tr>
+<tr><td><strong>8 核</strong></td><td><strong>63.8%–65.8%</strong></td></tr>
+<tr><td>8 核，限制解析并发为 2</td><td>6.5%–6.9%</td></tr>
+</tbody></table>
+<p>CPU 密集阶段能够提前消耗共享预算，随后到期的 IO 回调就可能长时间得不到执行机会。这里的延迟还包含定时器排队等开销。非常 Match 笔者的推断。</p>
+<h3 id="3-%E5%8D%B3%E4%BD%BF%E6%98%AF%E4%B8%80%E6%AC%A1%E6%8A%A2%E9%94%81%E5%A4%B1%E8%B4%A5%E9%83%BD%E6%B2%A1%E6%9C%89%E5%8F%91%E7%94%9F%E7%9A%84%E8%AF%B7%E6%B1%82-decode-%E5%8D%95%E7%AC%94-cpu-%E8%80%97%E6%97%B6%E4%B8%AD%E4%BD%8D%E6%95%B0%E4%B9%9F%E5%8F%91%E7%94%9F%E4%BA%86%E5%B7%A8%E5%A4%A7%E5%8F%98%E5%8C%96">3. 即使是一次抢锁失败都没有发生的请求，Decode 单笔 CPU 耗时中位数也发生了巨大变化</h3>
+<table><thead><tr><th>配置</th><th>单笔 Decode CPU 中位数</th></tr></thead><tbody>
+<tr><td>1 核</td><td>0.225 ms</td></tr>
+<tr><td>2 核</td><td>0.253–0.277 ms</td></tr>
+<tr><td>4 核</td><td>0.249–0.296 ms</td></tr>
+<tr><td><strong>8 核</strong></td><td><strong>2.036–2.074 ms</strong></td></tr>
+<tr><td>8 核，限制解析并发为 2</td><td>0.248–0.286 ms</td></tr>
+</tbody></table>
+<p>接近 9 倍。而直接测得的抢锁失败后自旋 CPU 时间，仅占 8 核组总 CPU 的约 2.3%。这意味着还有其他并发开销值得继续下钻，包括缓存一致性、原子操作、共享数据结构竞争等，目前尚未确定具体来源。</p>
+<h3 id="%E7%A5%9E%E9%A9%AC-%E4%B8%80%E6%AC%A1%E6%8A%A2%E9%94%81%E9%83%BD%E6%B2%A1%E5%A4%B1%E8%B4%A5-cpu-%E8%80%97%E6%97%B6%E4%B9%9F%E8%83%BD%E9%A3%99%E9%AB%98-9-%E5%80%8D-%E9%9A%BE%E9%81%93%E8%AF%B4%E8%BF%98%E6%9C%89%E5%B9%95%E5%90%8E%E5%A4%A7-boss-spinlock-%E5%8F%AA%E6%98%AF%E7%83%9F%E9%9B%BE%E5%BC%B9">神马？一次抢锁都没失败，CPU 耗时也能飙高 9 倍，难道说还有幕后大 Boss，SpinLock 只是烟雾弹？？？？？</h3>
+<p>我靠，刚才第三个结论确实 Shock 到我了，确实挖到了我之前完全没有考虑到的地方。一次抢锁都没失败，CPU 耗时也会飙高，肯定还有更多的问题。</p>
+<p>没事，都已经到这个阶段了，都已经否定了这么多假设了，都已经将搜索空间坍缩到这么窄了，相信 AI 大神，肯定能挖出来，就让 AI 大神自由发挥吧</p>
+<h3 id="ai-%E5%B8%A6%E6%88%91%E9%A3%9E">AI 带我飞</h3>
+<p>好的，笔者已经承认了，笔者的 Attention 有点涣散了，后续交给 AI 大神吧。过了一段时间 Codex 回报，确实挖出了更深的一层东西。</p>
+<pre><code class="language-">多核并行既会加速消耗 CPU quota，还可能让每个请求本身消耗更多 CPU。 这次找到了一个很有说服力的原因——JVM 的 GC 卡表伪共享(False Sharing)。</code></pre>
+<h2 id="%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BC%9A%E6%9C%89%E8%BF%99%E4%B8%AA%E5%8D%A1%E8%A1%A8">为什么会有这个卡表</h2>
+<p>为了避免每次 Young GC 都扫描整个老年代，JVM 引入了卡表来记录可能存在跨代引用的内存区域。</p>
+<p>在 HotSpot 8 中，<a href="https://github.com/openjdk/jdk8u/blob/master/hotspot/src/share/vm/memory/cardTableModRefBS.hpp#L239-L245">每 512 字节的堆内存对应一个卡表字节</a>。当对象的引用字段发生修改时，JVM 会通过写屏障将对应的卡表字节标记为 Dirty，方便后续 GC 扫描。</p>
+<p>而 <code>ReentrantLock</code> 在获取和释放锁时，需要修改持有锁的线程引用 <code>exclusiveOwnerThread</code>，因此也可能触发卡表写入。</p>
+<p>即使两个线程使用完全独立的锁，它们对应的卡表字节也可能落在同一条 CPU 缓存行上，从而产生伪共享 False Sharing。</p>
+<p>这里需要特别说明一下实验环境。后续实验采用的是 HotSpot 8、Parallel GC，开启了压缩指针。笔者这台 Mac 的 CPU 缓存行大小为 128 字节，而当年产线 Intel Xeon 的缓存行大小为 64 字节。后面涉及对象内存布局的实验，笔者和 AI 在 Mac 上另外启动了三个 Corretto 8u452 的 JVM，使用 JOL 测量对象地址。至于三年前故障发生时，这些对象究竟分布在内存的什么位置，笔者就算有 AI 大神相助也没法穿越回去看了 ^_^。</p>
+<h3 id="%E5%8F%AA%E6%94%B9%E4%B8%80%E4%B8%AA-jvm-%E5%8F%82%E6%95%B0-%E4%B8%A4%E8%BD%AE%E5%AE%9E%E9%AA%8C%E9%83%BD%E6%81%A2%E5%A4%8D%E4%BA%86">只改一个 JVM 参数，两轮实验都恢复了</h3>
+<p>保持 8 个 vCPU、1 核配额、580 QPS、1,200 个线程、512 个桶以及原有自旋逻辑。</p>
+<table><thead><tr><th>实验</th><th>解码 CPU 中位数</th><th>尾段 CPU</th><th>恢复时间</th></tr></thead><tbody>
+<tr><td>默认 A</td><td>2.049 ms</td><td>99.28%</td><td>21 秒内未恢复</td></tr>
+<tr><td>默认 B</td><td>1.849 ms</td><td>99.08%</td><td>21 秒内未恢复</td></tr>
+<tr><td>开启条件卡标记 A</td><td>0.288 ms</td><td>24.69%</td><td>2.8 秒</td></tr>
+<tr><td>开启条件卡标记 B</td><td>0.249 ms</td><td>20.77%</td><td>2.9 秒</td></tr>
+</tbody></table>
+<p>唯一的关键干预是 <code>-XX:+UseCondCardMark</code>。</p>
+<p>（这里只用它<a href="https://github.com/openjdk/jdk8u/blob/master/hotspot/src/share/vm/opto/graphKit.cpp#L3538-L3565">验证卡表伪共享</a>，线上适不适合开，笔者还没评估过。）</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/20-conditional-card-mark.png" alt="8 个 vCPU 下保留逐字节 Spy 回调，开启条件卡标记后两轮都在 3 秒内恢复，默认配置下积压持续增长" loading="lazy"></p>
+<h3 id="%E5%8E%BB%E6%8E%89-spinlock-%E7%AD%89%E6%89%80%E6%9C%89%E5%9B%A0%E7%B4%A0-%E5%8D%95%E7%8B%AC%E7%9C%8B%E5%8D%A1%E8%A1%A8%E7%9A%84%E5%BD%B1%E5%93%8D">去掉 SpinLock 等所有因素，单独看卡表的影响</h3>
+<p>Codex 把 Jetty、Sandbox、锁全部去掉，让 8 个线程分别写不同的数组位置。</p>
+<table><thead><tr><th>写入间距</th><th>写对象引用</th><th>开启条件卡标记</th><th>写整数</th></tr></thead><tbody>
+<tr><td>1 KB</td><td>208 ns</td><td>2.06 ns</td><td>2.16 ns</td></tr>
+<tr><td>4 KB</td><td><strong>285 ns</strong></td><td>2.16 ns</td><td>2.14 ns</td></tr>
+<tr><td>16 KB</td><td>43 ns</td><td>2.11 ns</td><td>2.21 ns</td></tr>
+<tr><td>64 KB</td><td>2.54 ns</td><td>2.13 ns</td><td>2.21 ns</td></tr>
+</tbody></table>
+<p>完全没有 Java 锁竞争，依然出现了百倍级别的写入成本差距。然后我们的亚稳态推演就可以有更加完整的链条了。</p>
+<pre><code class="language-">异常请求 → BeanUtils 拉高 CPU → 请求积压 → 大量线程并行 Decode → 卡表伪共享放大单笔 CPU → 提前耗尽 quota → 下游回调延迟 → 积压持续</code></pre>
+<h3 id="%E6%B5%81%E9%87%8F%E8%BF%98%E6%B2%A1%E5%88%B0%E5%B3%B0%E5%80%BC-cpu-%E6%80%8E%E4%B9%88%E4%B8%80%E4%B8%8B%E5%AD%90%E5%B0%B1%E4%BB%8E-40-%E9%A3%99%E5%88%B0%E4%BA%86-100">流量还没到峰值，CPU 怎么一下子就从 40% 飙到了 100%？</h3>
+<p>有了前面这些实验结果，笔者推测，那天的异常流量先在微观层面将 CPU 打满，提前耗尽了当期配额，触发了 Throttle。请求越积越多，等配额一恢复，又一齐冲进 Decode，很快就把新一轮的配额也用光了！</p>
+<p>这也能解释故障前一周多为什么频繁出现 Throttle！之前，CPU 短暂冲高后还能自行恢复，反映到分钟级监控上就不太明显了。可那天，某一次冲高跨过了临界点，系统陷入了亚稳态。再看分钟级监控，CPU 一下子就从 40% 蹿到了 100%！</p>
+<pre><code class="language-">微观上的瞬时过载，通过正反馈，演化成了宏观上的持续过载。</code></pre>
+<h3 id="%E7%AC%94%E8%80%85%E5%8F%88%E8%A6%81%E7%81%B5%E9%AD%82%E7%96%91%E9%97%AE%E4%BA%86">笔者又要灵魂疑问了！</h3>
+<p>我们的数据分布会造成卡表的 False Sharing 吗？这个确实是个非常关键的问题！又是一个和现实对齐！</p>
+<p>Codex 非常高兴地告诉我，答案就是在 Sandbox 的内存布局里面！下面是 Codex 的原话：</p>
+<pre><code class="language-">哈哈，这个问题问到关键了。我刚刚用 JOL 实际测了一下 Sandbox 的对象内存布局，结果非常有意思。我们以为数据均匀分布在 512 个桶里，但映射到 GC 卡表上，可能只分布在一两条缓存行里。</code></pre>
+<p>我们再看看之前我们列出的核心 Sandbox 代码！</p>
+<pre><code class="language-">void cleanAndInit() {
+    for (int i = 0; i &lt; 512; i++) {
+        nodeArray[i] = createTopNode();&lt;============现在的Attention在这里！！！！！！！！！！！！！！！！！！！！！！
+    }
+}
+
+Node createTopNode() {
+    return new Node(null, new ReentrantLock());
+}
+
+Node enter(Thread thread) {
+    final Node top =
+        nodeArray[abs(thread.hashCode()) % 512];
+
+    final Node node = new Node(thread);
+
+    try {
+        while (!top.lock.tryLock()) ;&lt;==========注意，之前的Attention在这里
+
+        insert(top, node);
+    } finally {
+        top.lock.unlock();
+    }
+
+    return node;
+}</code></pre>
+<p>啊哈，这段代码一口气创建了 512 组对象。AI 另起了三个 JVM，用 JOL 量了一下。</p>
+<p>三个进程里对象的起始位置有差别，但初始快照里有一点出奇地一致，相邻两个桶的 AQS 同步器地址都相差 80 字节。</p>
+<pre><code class="language-">Bucket 0    Node + Lock + Sync     80 B
+Bucket 1    Node + Lock + Sync     80 B
+Bucket 2    Node + Lock + Sync     80 B
+...
+Bucket 511  Node + Lock + Sync     80 B
+
+合计约 40 KB</code></pre>
+<p>而 HotSpot 的卡表每 512 字节堆空间对应一个字节。</p>
+<pre><code class="language-">40 KB / 512 B = 80 个卡表字节</code></pre>
+<p>在笔者的 Mac 上，一条缓存行有 128 字节。如果起始位置刚好，512 个桶对应的卡表字节甚至可能挤在一条缓存行里！</p>
+<p>当时线上用的是 Intel Xeon，一条缓存行有 64 字节。按上面这份连续分配的布局推算，512 个桶对应的卡表字节也就分布在两三条缓存行上！</p>
+<p>费尽心思设计了 512 把分段锁，到了 JVM 写屏障这里，竟然又挤到一块儿去了！</p>
+<p>那咱们干脆把锁挑得远一点呢？在另一组对照实验里，笔者和 AI 特意让 8 个线程各拿一把不同的锁，桶号每次加 61。相邻两把选中的锁，按上面的布局算，同步器足足相隔 4,880 字节。</p>
+<p>把这 8 个桶号代入第一份 JVM 初始快照，再按 64 字节一条缓存行算一下。</p>
+<pre><code class="language-">T1 ── Bucket   1 ── Card  53 ──┐
+                                ├── Cache Line 0
+T2 ── Bucket  62 ── Card  63 ──┘
+
+T3 ── Bucket 123 ── Card  72 ──┐
+T4 ── Bucket 184 ── Card  82 ──┤
+T5 ── Bucket 245 ── Card  91 ──┤
+                                ├── Cache Line 1
+T6 ── Bucket 306 ── Card 101 ──┤
+T7 ── Bucket 367 ── Card 110 ──┤
+T8 ── Bucket 428 ── Card 120 ──┘</code></pre>
+<p>八把完全独立的锁，八个不同的卡表字节，竟然有六个挤在同一条缓存行里！</p>
+<p>再回头看串行化 Decode 的那组对照。</p>
+<pre><code class="language-">admission.lock();  // 一次只放一个线程进来
+try {
+    // read 插桩还在，Sandbox 依旧按线程散列到 512 个桶
+    UrlEncoded.decodeUtf8To(input, params, ...);
+    BeanUtils.populate(bean, params);
+} finally {
+    admission.unlock();
+}</code></pre>
+<p>我去！连这 1,200 个线程各自落在哪个桶都没变！可一旦排着队 Decode，多个线程就没法在这段代码里同时写卡表了。</p>
+<p>三年前，为了证明锁竞争的存在，我们把 512 把锁压缩成了一把锁。三年后，为了让系统从过载中恢复，我们把自旋临时改成阻塞，又在 512 把锁的外面加了一把锁。连 Sandbox 都不用关，系统竟然就恢复了！</p>
+<p>同样是一把锁，一把用来制造竞争，一把用来限制竞争。</p>
+<p>当然了，大家不要在产线学哈。。。。。。</p>
+<h3 id="%E9%82%A3%E6%88%91%E4%BB%AC%E7%9A%84-1-200-%E4%B8%AA%E7%BA%BF%E7%A8%8B%E5%AE%9E%E9%99%85%E5%88%86%E5%B8%83%E5%91%A2">那我们的 1,200 个线程实际分布呢？</h3>
+<p>Codex 又翻出了泄洪实验的原始记录。放行前，1,200 个工作线程实际落在 467 个桶里，两两组合共有 719,400 对。沿用刚才那份初始快照，按 64 字节一条缓存行、卡表基址对齐来推算，看看这些线程各自拿的锁会落到哪里。</p>
+<table><thead><tr><th>两个线程的关系</th><th>线程对数量</th><th>占比</th></tr></thead><tbody>
+<tr><td>同一把锁</td><td>1,392</td><td>0.19%</td></tr>
+<tr><td>不同锁，同一卡表字节</td><td>7,539</td><td>1.05%</td></tr>
+<tr><td><strong>不同卡表字节，同一缓存行</strong></td><td><strong>462,681</strong></td><td><strong>64.31%</strong></td></tr>
+<tr><td>不同缓存行</td><td>247,788</td><td>34.44%</td></tr>
+<tr><td>合计</td><td>719,400</td><td>100%</td></tr>
+</tbody></table>
+<p>把这 719,400 对线程放在一起看，只有 0.19% 的线程对落在同一把锁上。可按这份初始布局推算，竟然有 64.31% 的线程对，明明用的是不同的锁，写的也是不同的卡表字节，却落在同一条缓存行上！还有 34.44% 的线程对对应不同的缓存行。</p>
+<p>这里实测的是线程落在哪个桶。至于写卡表时会不会撞到同一条缓存行，还得看当时的对象布局。GC 搬一次对象，结果就可能变了。更关键的是，得有不同的核心赶在同一时间写。</p>
+<h3 id="%E4%B8%BA%E4%BB%80%E4%B9%88%E6%B3%84%E6%B4%AA%E4%B9%8B%E5%90%8E%E6%89%8D%E5%87%BA%E7%8E%B0">为什么泄洪之后才出现？</h3>
+<p>为什么偏偏是泄洪之后？正常情况下，按 580 QPS、单次 Decode 消耗 0.25 ms 的 CPU 时间粗算，解码平均占用多少个核呢？</p>
+<pre><code class="language-">580 × 0.00025 = 0.145</code></pre>
+<p>即使所有桶都映射在同一条缓存行，也很少发生跨核同时写入。</p>
+<p>但是！泄洪后，8 个核心可能同时 Decode，每个请求又要执行 4,097 次 Spy 回调、12,291 次加解锁。</p>
+<pre><code class="language-">        请求积压
+           ↓
+    多核同时 Decode
+           ↓
+    卡表 False Sharing (共享CPU缓存行，导致Cache Miss)
+           ↓
+    单笔 CPU 成本暴涨
+           ↓
+    更快耗尽 CPU Quota
+           ↓
+      请求进一步积压
+           └──────────↗</code></pre>
+<p>费尽心思把锁分散到了 512 个桶里，写卡表的时候，竟然又挤到了寥寥几条缓存行上！</p>
+<h3 id="%E7%AC%94%E8%80%85%E7%8C%9C%E5%88%B0%E4%BA%86%E5%BC%80%E5%A4%B4-%E6%94%B6%E6%95%9B%E4%BA%86%E8%8C%83%E5%9B%B4-ai-%E7%BB%99%E4%B8%8B%E9%92%BB%E5%88%B0%E4%BA%86%E7%BB%93%E5%B0%BE">笔者猜到了开头，收敛了范围，AI 给下钻到了结尾</h3>
+<p>在让 AI 复现这个问题之前，笔者一直怀疑 Sandbox，毕竟那个 SpinLock 实在是太抢眼了。结果笔者和 AI 跨了个周末，盯着抢锁失败后的自旋看了好几天，最后竟然被这段初始化代码吸引了过去。</p>
+<pre><code class="language-">void cleanAndInit() {
+    for (int i = 0; i &lt; 512; i++) {
+        nodeArray[i] = createTopNode();&lt;=======这段代码的对象布局可能影响性能，这谁能想到？AI一开始都想不到，笔者的Attention就更加涣散了。
+    }
+}
+</code></pre>
+<p>实在是有点 Amazing！火焰图里能看到线程频繁进出加锁、解锁的路径，可光看这张图，谁能想到连抢锁一次都没失败的请求，也可能因为写卡表时的 False Sharing 付出这么大的代价？</p>
+<h2 id="%E8%A1%8C%E5%90%A7-%E6%88%91%E4%BB%AC%E5%86%8D%E5%81%9A%E4%B8%80%E6%AC%A1%E5%AE%9E%E9%AA%8C-%E7%9C%8B%E7%9C%8B%E7%A7%AF%E5%8E%8B%E5%A4%9A%E5%B0%91%E7%AC%94%E5%90%8E-8-%E7%A7%92%E5%86%85%E8%BF%98%E6%81%A2%E5%A4%8D%E4%B8%8D%E8%BF%87%E6%9D%A5">行吧，我们再做一次实验，看看积压多少笔后，8 秒内还恢复不过来</h2>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/21-recovery-map.png" alt="不同到达速率和积压量下的恢复结果，580 QPS 时积压 40 笔能在 8 秒内恢复，120 笔未恢复" loading="lazy"></p>
+<p>最有意思的是 580 QPS 这一列。放行前有 40 笔请求等着 Decode，两轮都在 8 秒内恢复了。换成 120 笔，两轮都没能恢复，积压还在增长！</p>
+<p>咦，等等，笔者又让 AI 翻了一下逐笔请求的原始记录，发现 40、120、240 笔这三组，放行那一瞬间，系统里没处理完的请求竟然一样多，恰好都是 287 笔！</p>
+<p>这 287 笔是怎么来的呢？正常情况下，每秒进来 580 笔请求，每笔都要等模拟下游 495 ms。按照 Little 定律，平均就有 <code>580 × 0.495 ≈ 287</code> 笔请求在等下游返回。</p>
+<p>现在我们把新来的请求拦在 Decode 入口，已经在等下游的那批请求可没停，它们还在陆续完成。</p>
+<p>就拿 120 笔这组来说，闸门关了约 207 ms，门口攒了 120 笔，恰好也有 120 笔老请求处理完了。等到开闸的时候，里面还剩 167 笔在等下游，门口有 120 笔等着 Decode，加起来还是 287 笔！</p>
+<table><thead><tr><th>放行时等 Decode</th><th>等下游返回</th><th>未完成总数</th><th>8 秒内自行恢复</th><th>8 秒后未完成（两轮）</th></tr></thead><tbody>
+<tr><td>0（不暂停）</td><td>287</td><td>287</td><td>2/2</td><td>287 / 287</td></tr>
+<tr><td>40</td><td>247</td><td>287</td><td>2/2</td><td>287 / 287</td></tr>
+<tr><td>120</td><td>167</td><td>287</td><td>0/2</td><td>2,097 / 2,346</td></tr>
+<tr><td>240</td><td>47</td><td>287</td><td>0/2</td><td>2,384 / 2,016</td></tr>
+<tr><td>1,200</td><td>0</td><td>1,200</td><td>0/2</td><td>3,156 / 3,589</td></tr>
+</tbody></table>
+<p>表格不够直观，我们看下图吧：</p>
+<pre><code class="language-">正常状态
+Decode 入口  [                           ]   0
+等待下游     [███████████████████████████] 287
+
+40 笔积压
+Decode 入口  [████                       ]  40
+等待下游     [███████████████████████    ] 247
+
+120 笔积压
+Decode 入口  [███████████                ] 120
+等待下游     [████████████████           ] 167
+
+240 笔积压
+Decode 入口  [███████████████████████    ] 240
+等待下游     [████                       ]  47</code></pre>
+<p>同样是 580 QPS，同样是 287 笔请求，连请求内容都一样。可 287 个线程都在等下游返回，和其中 240 个线程马上要一起冲进 Decode，对 CPU 来说可是完全不同的两个世界！</p>
+<p>为什么呢？前面的 Decode 是 CPU 密集型的。闸门一开，好几个核同时在做 Decode，每笔 4 KB 的表单都要触发 4,097 次 Spy 回调。多个核一起写，碰上伪共享，不光是同一时间要做 Decode 的请求多了，连每笔 Decode 要花的 CPU 时间都可能跟着涨！</p>
+<p>后面调下游则是 IO 密集型的。哪怕 287 个线程全在等下游返回，等的这 495 ms 里，它们占着工作线程，却几乎不消耗 CPU。等下游的线程再多，等待本身也不会像 Decode 那样放大单笔 CPU 开销。</p>
+<p>最初的那批请求早已离场，引起的风暴却还在继续！！！！！！！</p>
+<h3 id="%E5%86%8D%E7%9C%8B%E4%B8%80%E4%B8%8B%E6%BB%9E%E5%9B%9E%E6%9B%B2%E7%BA%BF%E5%90%A7-%E8%AE%A9%E7%94%9F%E4%BA%A7-qps-%E9%80%90%E6%B8%90%E4%B8%8A%E5%8D%87%E5%86%8D%E9%80%90%E6%B8%90%E4%B8%8B%E9%99%8D-%E7%9C%8B%E7%9C%8B%E6%B6%88%E8%B4%B9-qps-%E6%80%8E%E4%B9%88%E5%8F%98">再看一下滞回曲线吧，让生产 QPS 逐渐上升再逐渐下降，看看消费 QPS 怎么变</h3>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/22-hysteresis.png" alt="同一个 JVM 先升压再降压，比较每档停留 5 秒和 8 秒时的完成 QPS 与未完成请求数" loading="lazy"></p>
+<p>同一个 JVM，从 200 QPS 逐级升至 2,500，再逐级下降。</p>
+<p>看每档停留 8 秒的实验：</p>
+<table><thead><tr><th>到达 QPS</th><th>升档完成 QPS</th><th>降档完成 QPS</th></tr></thead><tbody>
+<tr><td>350</td><td>350</td><td>457.5</td></tr>
+<tr><td>460</td><td>460</td><td>445.75</td></tr>
+<tr><td>580</td><td>580</td><td>443.25</td></tr>
+<tr><td>760</td><td>760</td><td>441.75</td></tr>
+<tr><td>1,000</td><td>1,000</td><td>470</td></tr>
+<tr><td>1,400</td><td>1,400</td><td>467.75</td></tr>
+<tr><td>1,850</td><td>1,850</td><td>419.5</td></tr>
+</tbody></table>
+<p>同样是 580 QPS，升档时 CPU 为 27.85%，降档时 CPU 为 99.30%。</p>
+<p>升档时，每秒来 1,850 笔就能完成 1,850 笔（按前面正常情况下每笔 Decode 约 0.25 ms 粗算，每秒解码 1,850 笔，连半个核都用不到）。降档回到同一档，竟然每秒只能完成 419.5 笔！</p>
+<p>就算继续降到 460 QPS，每秒也只能完成 445.75 笔，积压还在增加。降到 350 QPS，每秒能完成 457.5 笔，终于开始消化积压了。</p>
+<p>（表里统计的是每档后 4 秒的完成 QPS。降回 580 QPS 时，这 4 秒完成的 1,773 笔全是之前积压的请求！每档停 5 秒或 8 秒，看到的是动态滞回，光凭这两条曲线还不能断定存在两个长期稳态。）</p>
+<h3 id="%E5%86%8D%E7%9C%8B%E4%B8%80%E4%B8%8B%E6%81%A2%E5%A4%8D%E5%AF%B9%E7%85%A7%E5%90%A7">再看一下恢复对照吧</h3>
+<p>积压恢复对照</p>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/23-recovery-time.png" alt="580 QPS 下比较不同待解码请求量的恢复情况，350 QPS 下积压 1,200 笔的两轮延长实验分别在 21 秒和 28.7 秒后恢复" loading="lazy"></p>
+<p>350 QPS、积压 1,200 笔的两轮延长实验，分别用了 21 秒和 28.7 秒 才回到正常在途量。这说明触发过载和退出过载的条件确实存在明显差异。好的，印证了笔者的各种想法。</p>
+<h2 id="%E8%A1%8C-%E6%9C%80%E5%90%8E%E7%AC%94%E8%80%85%E8%BF%98%E4%B8%8D%E6%AD%BB%E5%BF%83-%E7%9B%B4%E6%8E%A5%E5%86%8D%E7%9C%8B%E4%B8%8B-spinlock-%E5%92%8C-false-sharing-%E5%88%B0%E5%BA%95%E8%B0%81%E5%BD%B1%E5%93%8D%E6%9B%B4%E5%A4%A7">行，最后笔者还不死心，直接再看下 SpinLock 和 False Sharing 到底谁影响更大</h2>
+<p>嗯，这次我们直接不用 SpinLock 了，而是换成阻塞锁吧，这个锁不会持续自旋，看看还能不能过载。。。。代码改动如下所示：</p>
+<pre><code class="language-">// 原版
+while (!lock.tryLock());
+
+// 对照组
+if (!lock.tryLock()) { &lt;=======抢锁失败，转阻塞
+    lock.lock();
+}</code></pre>
+<p class="image-only"><img src="/blog/assets/source/%E8%A7%A3Bug%E4%B9%8B%E8%B7%AF-%E5%BD%93%E8%9D%B4%E8%9D%B6%E6%89%87%E5%8A%A8%E7%BF%85%E8%86%80%EF%BC%8C%E8%AE%B0%E4%B8%80%E6%AC%A1%E8%B7%A8%E8%B6%8A%E4%B8%89%E5%B9%B4%E7%9A%84%E6%95%85%E9%9A%9C%E8%BF%BD%E8%B8%AA.assets/24-spin-vs-block.png" alt="抢锁失败后继续忙等与转为阻塞的四组对照，阻塞减少了抢锁消耗的 CPU 时间，两组均未在 12 秒内恢复" loading="lazy"></p>
+<p>四对实验里，抢锁失败后改成阻塞，吞吐两升两降。观察的 12 秒里，两种策略各跑了 4 轮，一轮也没恢复。</p>
+<p>忙等组里，抢锁失败后到拿到锁之间直接消耗的线程 CPU 时间只占总量的 2.05%。再回头看，保留自旋、只开启条件卡标记的那两轮，反倒都在 3 秒内恢复了！</p>
+<p>所以在这几组复现实验里，笔者更倾向于把持续过载的主要原因归到卡表伪共享上。</p>
+<p>至于三年前的线上故障，当时没采到对象布局和缓存行竞争的数据。下面这条链路，是笔者结合当年的现场记录和这次实验给出的推断。</p>
+<h1 id="%E7%AF%87%E5%B9%85%E5%AE%9E%E5%9C%A8%E5%A4%AA%E9%95%BF-%E6%9C%80%E5%90%8E%E6%88%91%E4%BB%AC%E7%9B%B4%E6%8E%A5%E7%BB%99%E5%88%B0%E8%A7%A6%E5%8F%91%E9%93%BE%E6%9D%A1">篇幅实在太长，最后我们直接给到触发链条</h1>
+<h2 id="%E5%AE%8F%E8%A7%82%E5%B1%82%E9%9D%A2">宏观层面</h2>
+<pre><code class="language-">一波携带异常字段的请求触发了 BeanUtils 大量的 fillInStackTrace，导致单机 CPU 飙升、请求积压，最终陷入亚稳态。机器失去响应后被摘流，正常流量和异常流量一起分摊到其他机器上，导致其他机器也陆续跨过亚稳态的临界点。与此同时，业务超时引发的重试进一步放大了流量，最终演变成整个集群的雪崩。</code></pre>
+<h2 id="%E5%BE%AE%E8%A7%82%E5%B1%82%E9%9D%A2">微观层面</h2>
+<pre><code class="language-">请求积压后的集中泄洪，导致大量线程同时进行 Decode，触发海量 Sandbox 回调。卡表由于共享Cpu Cache的缓存行导致的 False Sharing 叠加局部 SpinLock 的自旋竞争，导致单笔请求的 CPU 成本急剧上升。而容器有限的 CPU Quota 却可以在宿主机的几十个核心上同时消耗，瞬间耗尽配额后触发 Throttle，停顿期间请求进一步积压，下一周期配额恢复后再次集中泄洪。如此往复，形成正反馈，即使最初的异常流量已经消失，系统依然持续满核。</code></pre>
+<h2 id="%E6%97%B6%E9%97%B4%E5%B1%82%E9%9D%A2">时间层面</h2>
+<pre><code class="language-">几年前，后端开发人员随手引入了一个 BeanUtils。一个多月前，前端开发人员为了打点，在请求中添加了几个后端根本用不到的字段。两个星期前，基础设施团队悄悄地升级了一下 Sandbox。三个不同时间、不同团队做出的看似毫不相干的变更，在一个平平无奇的午高峰相遇了。没有任何一个人能够预料到，自己轻轻扇动的那一下翅膀，竟然会在遥远的未来掀起一场风暴。</code></pre>
+<h2 id="%E8%BF%99%E7%AF%87%E6%96%87%E7%AB%A0%E7%9A%84%E7%BB%8F%E9%AA%8C%E6%9C%80%E5%90%8E%E6%B5%93%E7%BC%A9%E6%88%90%E5%87%A0%E5%8F%A5%E8%AF%9D%E5%90%A7">这篇文章的经验最后浓缩成几句话吧</h2>
+<p>在追溯这次故障的过程中，挖掘出了大量反直觉的地方，一些看来非常正常的经验在这里其实反而能成为思路的束缚，对笔者如此，对 AI 更是如此。</p>
+<p>只有反复用实验去验证，反复去和现实对齐，反复去推演，才能抓到反直觉而又符合现实的地方。在此就总结一下这篇文章里面最反直觉的几个地方吧：</p>
+<pre><code class="language-">1.同样的流量，不同的历史，系统表现出不同的处理能力
+2.同样的请求数量，不同的处理阶段，系统走向不同的状态
+3.同样看似健康的监控水位，系统距离失稳的余量却可能截然不同。
+4.同样的CPU配额，更高的并行度，反而可能带来更低的吞吐
+5.完全独立的锁，却可能在GC卡表上重新产生竞争</code></pre>
+<h1 id="%E6%80%BB%E7%BB%93">总结</h1>
+<p>或许这个故障本身也是一只蝴蝶。三年之后，它扇动的那一下翅膀，最终带来了这篇文章。</p>
+<p>为了解决三年前留下的遗憾，笔者和 AI 连续对垒了数天，从负载 QPS 一直下钻到 False Sharing，在 AI 的带领下，我的思路竟然出现了数次顿悟，写亚稳态的那个我和写应用被限流的那个我仿佛受到了我自身的召唤在瞬间借助 AI 降临助我突破了当前的难关。</p>
+<p>实在是玩得特别开心，写这个博客的过程中也依旧心潮澎湃，或许这就是写博客的意义吧！</p>
+<p>得到答案固然重要，但笔者更喜欢的是和 AI 一起披荆斩棘、疯狂顿悟乃至心潮澎湃的那一个个瞬间！</p></div>
+    <nav class="prev-next"><a href="/blog/articles/bug-999-3fc4d0f3.html"><small>上一篇</small><span>解Bug之路-应用999线升高</span></a><a href="/blog/articles/bug-jvm-bug-7e5879da.html"><small>下一篇</small><span>解Bug之路-记一次JVM堆外内存泄露Bug的查找</span></a></nav>
+  </article>
+  <aside class="article-related">
+    <h2>同类文章</h2><a href="/blog/articles/bug-nat-e95e7827.html">解Bug之路-NAT引发的性能瓶颈</a>
+<a href="/blog/articles/bug-key-c35d61ac.html">解Bug之路-隔离故障点后业务不恢复?-热点Key处理与亚稳态故障</a>
+<a href="/blog/articles/bug-with-ai-909a31ae.html">解Bug之路-with AI-应用被限流？</a>
+<a href="/blog/articles/bug-999-3fc4d0f3.html">解Bug之路-应用999线升高</a>
+<a href="/blog/articles/bug-mysql-seconds-behind-master-f91a1925.html">解Bug之路-MySQL-Seconds_behind_master精度问题引发的思考</a>
+<a href="/blog/articles/bug-zookeeper-1b26955c.html">解Bug之路-ZooKeeper集群拒绝服务</a>
+  </aside>
+</main>
+
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10.9.3/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, securityLevel: "loose" });
+</script>
+</body>
+</html>

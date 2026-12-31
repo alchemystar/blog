@@ -17,6 +17,7 @@
 最能代表作者排障能力的文章：现象复杂、链路长、证据多，并且最终能把所有异常都解释到同一个模型里。
 
 - 解Bug之路-NAT引发的性能瓶颈: 从抓包、LVS、TIME_WAIT 到内核版本差异，排障链路完整且反转多，是最适合作为门面的代表作。 核心反常点：NAT 场景里的趋光性是一种自发的动力学模型，不同失败率通过表项寿命转化为选择压力，系统在没有健康感知的情况下自行完成流量迁移。 URL: /blog/articles/bug-nat-e95e7827.html
+- 解Bug之路-with AI-应用被限流？: 从单机限流反推 Safepoint 停顿、请求泄洪与事后 CPU throttle，再用日志和四个月后的线下复现检验冷路径。 核心反常点：非高峰期只有单机被限流，表面像流量突增，实际请求是在应用短暂停顿后集中泄洪，CPU throttle、SafePoint 和宿主机 IO 指标又互相矛盾。 URL: /blog/articles/bug-with-ai-909a31ae.html
 - 解Bug之路-应用999线升高: 把应用 999、Young GC、cgroup throttling、宿主机超卖串成一条因果链，体现指标解读和内核视角。 核心反常点：查询服务 999 线升高后扩容反而更糟，Young GC 变慢只出现在部分机器，根因不是 JVM 容量，而是宿主机超卖和 cgroup CPU 记账造成的指标误导。 URL: /blog/articles/bug-999-3fc4d0f3.html
 - 解Bug之路-dubbo流量上线时的非平滑问题: 从首笔请求超时一路追到 listen backlog 和 TCP 三次握手，问题小但底层解释非常漂亮。 核心反常点：应用每次发布后只有第一笔请求超时，后续全部正常，表面影响很小，实际暴露的是连接刚建立但还不可用、listen backlog 与 TCP 握手队列之间的时序问题。 URL: /blog/articles/bug-dubbo-cac59f88.html
 - 解Bug之路-记一次对端kernel宕机后的tcp行为: 难得的线上宕机场景，结合 soTimeOut、重传和 tcp_retries2 做定量分析，技术味很足。 核心反常点：对端机器宕机后同一类调用有的 821s 后 reset，有的 900s 后 timeout，异常时间并不随机，而是 TCP 重传、soTimeout 和内核恢复窗口共同决定。 URL: /blog/articles/bug-kernel-tcp-caa0286b.html
@@ -65,6 +66,7 @@
 
 ## Troubleshooting 核心反常点
 
+- 解Bug之路-当蝴蝶扇动翅膀，记一次跨越三年的故障追踪: 核心反常点：异常字段引发的 CPU 飙升过去后，机器仍持续满核；三年后的线下实验显示，独立的 Sandbox 锁可能在 GC 卡表缓存行重新竞争，并与 CPU 配额、积压和重试形成难以自愈的正反馈。 URL: /blog/articles/bug-a0692675.html
 - 解Bug之路-NAT引发的性能瓶颈: 核心反常点：NAT 场景里的趋光性是一种自发的动力学模型，不同失败率通过表项寿命转化为选择压力，系统在没有健康感知的情况下自行完成流量迁移。 URL: /blog/articles/bug-nat-e95e7827.html
 - 解Bug之路-隔离故障点后业务不恢复?-热点Key处理与亚稳态故障: 核心反常点：跨机房机器让热点 Key 处理容量下降只是触发器，故障点隔离后队列积压和上游重试继续维持过载，系统进入亚稳态所以业务无法自动恢复。 URL: /blog/articles/bug-key-c35d61ac.html
 - 解Bug之路-with AI-应用被限流？: 核心反常点：非高峰期只有单机被限流，表面像流量突增，实际请求是在应用短暂停顿后集中泄洪，CPU throttle、SafePoint 和宿主机 IO 指标又互相矛盾。 URL: /blog/articles/bug-with-ai-909a31ae.html
@@ -102,7 +104,7 @@
 - 解Bug之路-TCP使用不当: 核心反常点：业务把 TCP 当成一问一答的包协议使用，低流量时正常，高并发或长连接场景下就会暴露粘包/拆包导致的随机解析问题。 URL: /blog/articles/bug-tcp-7829e7d8.html
 
 ## 分类
-- 解Bug之路: 21 篇
+- 解Bug之路: 22 篇
 - 日常问题排查: 14 篇
 - 高可用之路: 4 篇
 - MySQL: 10 篇
